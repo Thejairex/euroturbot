@@ -523,6 +523,35 @@ def _set_payment_date_to(page: Page, value: str) -> None:
     """, value)
 
 
+def _set_reference_contains_filter(page: Page, value: str) -> None:
+    """Setea el filtro "Reference Contains" (input.tpdescription-transactionreference)
+    del modal Select Invoice Lines, en el último <dialog open> — mismo patrón nativo que
+    _set_payment_date_to/_activate_selection_tab/_select_all_and_wait_ok, por el mismo
+    motivo: en sesiones largas (cientos de proveedores seguidos) puede quedar más de un
+    <dialog> con texto "Select Invoice Lines" en el DOM, y un locator de Playwright
+    (`get_by_role("dialog").filter(has_text=...).last`) puede resolver a la instancia
+    vieja aunque la nueva ya esté visible — confirmado en el tracker de producción: 124
+    de 233 cheques fallidos eran exactamente este `.fill()` colgando 30s con "element is
+    not visible" pese a que _wait_for_select_invoice_lines_visible ya había confirmado
+    que ALGÚN dialog con ese texto estaba visible (solo no necesariamente el mismo que
+    `.last` apuntaba). Filtrando por `dialog[open]` (no por texto ni rol) se evita la
+    ambigüedad: un dialog cerrado nunca tiene el atributo `open`."""
+    page.evaluate("""
+        (val) => {
+            const dialogs = Array.from(document.querySelectorAll('dialog[open]'));
+            const modal = dialogs[dialogs.length - 1];
+            const input = modal && modal.querySelector('input.tpdescription-transactionreference');
+            if (!input) return;
+            const setter = Object.getOwnPropertyDescriptor(
+                window.HTMLInputElement.prototype, 'value').set;
+            setter.call(input, val);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            input.dispatchEvent(new Event('blur', { bubbles: true }));
+        }
+    """, value)
+
+
 def _activate_selection_tab(page: Page, attempts: int = 4, per_attempt_ms: int = 4000) -> bool:
     """Activa la tab SELECTION del modal Select Invoice Lines y espera a que el botón
     SEARCH sea visible (vive en esa tab). El click de tab a veces no registra al primer
@@ -736,7 +765,8 @@ def confirm_and_select_invoices(page: Page, payment_due_date: str, supplier_code
     # "Reference Contains" (misma clase que REFERENCE_SELECTOR, reusada acá con otro
     # propósito) acota la búsqueda a solo las facturas que nosotros cargamos — ver
     # docstring de esta función. Sin esto, SELECT ALL trae también historial ajeno.
-    sil.locator(REFERENCE_SELECTOR).fill(supplier_code)
+    # Seteo nativo (no sil.locator(...).fill(), ver _set_reference_contains_filter).
+    _set_reference_contains_filter(page, supplier_code)
     log.info("    Reference Contains (filtro) = %s", supplier_code)
 
     # PAYMENT DATE TO: por defecto viene = fecha del invoice y acota la búsqueda a 0.
