@@ -34,7 +34,10 @@ Automatizar la carga de pagos/facturas de proveedores en TourplanNX (facturació
 - `checks/cheque_pipeline.py`: nuevo guard que saltea (en vez de intentar crear un cheque) cuando el total pendiente da $0.00 tras excluir lo ya pagado, dejando un motivo explícito en el tracker ("Invoices pendientes cargados en $0.00 — revisar carga de invoices").
 - Reprocesados los 172 proveedores que habían fallado históricamente con `FOUND=0`: 76 cheques nuevos creados OK; de los 96 que seguían fallando, 58 resultaron ser el caso "ya pagado + invoice nuevo en $0.00" (ahora se saltean con motivo claro), 13 siguen en `FOUND=0` genuino (incluye `1USH06`, ver T011), resto sin invoices en la grilla para esa moneda.
 - Hallazgo nuevo sin resolver: invoices cargados con AMOUNT=0.00 por el pipeline de invoices (no el de cheques) — ver T010.
-- **Pendiente**: no se hizo `git commit` de estos cambios (política del proyecto: solo commitear cuando el usuario lo pida explícitamente).
+- Panorama completo del tracker de cheques (no solo los 172 originales): de 883 pares proveedor+moneda esperados, 333 ok, 233 failed, **306 nunca intentados**. De los 233 failed, 124 eran por un segundo bug distinto (ver siguiente punto), 58 por el caso "$0.00" ya descripto, 49 FOUND=0 genuino (parcialmente reprocesado), 2 puntuales.
+- **Segundo fix** (commiteado): `confirm_and_select_invoices` seteaba el filtro "Reference Contains" con `sil.locator(REFERENCE_SELECTOR).fill(...)` (locator Playwright capturado antes de activar la tab SELECTION), que podía resolver al `<dialog>` equivocado cuando quedaba más de una instancia de "Select Invoice Lines" en el DOM — mismo problema de pool de dialogs de Angular ya resuelto en otros puntos de esta función (SEARCH, SELECT ALL, tab SELECTION) vía JS nativo sobre `dialog[open]`, pero no en este. Nueva función `_set_reference_contains_filter` sigue el mismo patrón nativo. Era la categoría de falla más grande del tracker (124/233). Confirmado en vivo: cero repeticiones del error en 10 proveedores que antes fallaban siempre con él.
+- Ambos fixes commiteados: `431c635` (ya pagado / $0.00) y `dbc7ea5` (Reference Contains nativo).
+- **Pendiente de decidir con el usuario**: si correr el pipeline completo sobre los 233 failed + 306 nunca intentados ahora que ambos fixes están aplicados.
 
 ## Funcionalidades pendientes importantes
 

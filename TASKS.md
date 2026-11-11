@@ -15,6 +15,7 @@
 | T009 | Revisar si el trade-off de selección masiva de vouchers (SELECT ALL + rangos densos, fail-closed) sigue vigente o si ya se resolvió por completo (ver memoria `project_bug_sobreseleccion_vouchers`) | pending | medium | — |
 | T010 | Investigar por qué el pipeline de invoices cargó algunos invoices con AMOUNT=0.00 (ej. `1COR06/USD`, `1ACO01/USD` — al menos 58 de 96 proveedores reprocesados el 2026-11-11 quedaron así); descubierto investigando falsos `FOUND=0` en cheques, no es un bug del pipeline de cheques | pending | high | — |
 | T011 | `1USH06` y otros proveedores con historial muy grande (scrollHeight/clientHeight ~1324x) siguen dando `FOUND=0` en cheques porque el tope de 80 pasos de scroll de `read_invoice_summary_by_currency` no llega a cubrir todo el historial — evaluar usar el filtro server-side "DATE FROM" para acotar antes de scrollear | pending | medium | — |
+| T012 | Correr el pipeline de cheques sobre el resto del backlog real (233 `failed` + 306 nunca intentados de 883 pares esperados) ahora que los dos fixes de esta sesión (ya pagado/$0.00 y Reference Contains nativo) están commiteados — pendiente de luz verde del usuario por el volumen | pending | high | — |
 
 ## Notas
 
