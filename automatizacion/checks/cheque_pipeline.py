@@ -188,6 +188,23 @@ def run_cheque_pipeline(page, stats, tracker: ProcessTracker | None = None,
                     log.warning("  %s: moneda %s sin invoices en la grilla — skip",
                                 supplier_code, currency)
                     continue
+                # total=0 tras excluir lo ya pagado (ver read_invoice_summary_by_currency):
+                # el único invoice restante quedó cargado en $0.00 — probable bug de carga
+                # de invoices, no de cheques. Mejor saltarlo con un motivo explícito que
+                # abrir un cheque por $0.00 en TourplanNX (que además daría FOUND=0 igual,
+                # pero quedaría registrado como el mismo error genérico que los demás).
+                if abs(summary[currency]["total"]) < 0.01:
+                    log.warning("  %s: moneda %s con invoices sin pagar cargados en $0.00 "
+                                "— skip (revisar carga de invoices)", supplier_code, currency)
+                    if tracker:
+                        row_index = currency_rows.get(currency, i)
+                        reference = f"{CHEQUE_REFERENCE_PREFIX}{row_index}{supplier_code}"
+                        tracker.mark_cheque_failed(
+                            supplier_code, currency, reference,
+                            "Invoices pendientes cargados en $0.00 — revisar carga de invoices",
+                            summary[currency]["date"],
+                            invoice_reference=f"INV{row_index}{supplier_code}")
+                    continue
                 # row_index para la REFERENCE: el más bajo de la moneda (tracker) o, en
                 # modo grilla sin tracker, el índice de enumeración (único por moneda
                 # para que ARS y USD no colisionen en OP{row_index}{code}).

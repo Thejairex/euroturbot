@@ -233,6 +233,29 @@ def read_invoice_summary_by_currency(page: Page, supplier_code: str) -> dict:
 
     Suma los AMOUNT (el total = CHEQUE TOTAL del cheque). La fecha es la del primer
     invoice; si hay fechas distintas deja un warning.
+
+    La grilla (tp-grid.tpgrid) es virtualizada — el DOM solo tiene renderizadas las
+    filas visibles, no todo el historial. Por eso el JS recorre el scroll completo del
+    grid (con sleeps entre pasos para que Angular re-renderice) antes de juntar
+    dates/total, en vez de leer `tr.tpgrid` una sola vez. Confirmado en vivo
+    (2026-11-11, 1EDEPS/USD): sin barrer el scroll, 'latest' quedaba fijo en la fecha
+    de un invoice viejo (17/Sep/2026) aunque hubiera 3 invoices nuevos (06/Nov/2026) más
+    abajo en la grilla — el PAYMENT DATE TO calculado a partir de esa fecha vieja quedó
+    ANTES de los invoices nuevos, y el Select Invoice Lines real (que sí busca con ese
+    filtro) daba FOUND=0 para un proveedor con invoices nuevos genuinos.
+
+    Excluye invoices que YA TIENEN un pago aplicado: una fila tipo "Cheque" (u otro
+    tipo de pago) tiene su REFERENCE propia (ej. "OP685351COR06") pero su columna APPLY
+    (td.tpcol-relatedreference) contiene la REFERENCE del invoice que saldó (ej.
+    "INV685351COR06") — igual que una fila Invoice tiene relatedreference == su propia
+    reference (self). Sin este filtro, un invoice ya pagado sigue sumando al total y
+    corriendo 'latest', y el código intenta crear un cheque nuevo para algo que
+    TourplanNX ya saldó — el Select Invoice Lines real da FOUND=0 correctamente (no
+    queda nada pendiente) pero el pipeline lo reporta como si fuera un fallo. Confirmado
+    en vivo (2026-11-11, 1COR06/USD): el lote de invoices de Jun/2026 ya tenía un cheque
+    aplicado (OP685351COR06, 02/Jul/2026) y el lote de Sep/2026 (los únicos realmente sin
+    pagar) venía en $0.00 — sin este filtro el código sumaba el lote de Jun/2026 ya
+    pagado como si fuera el saldo pendiente.
     """
     if not _open_transaction_filters(page):
         # No se pudo confirmar que el panel quedó expandido tras varios intentos: seguir
@@ -261,20 +284,78 @@ def read_invoice_summary_by_currency(page: Page, supplier_code: str) -> dict:
             continue
 
         data = page.evaluate(
-            """([cur, code]) => {
+            """async ([cur, code]) => {
+                // La grilla de Transactions (tp-grid.tpgrid) es virtualizada: el DOM solo
+                // tiene renderizadas las filas visibles en el scroll actual (confirmado en
+                // vivo, 2026-11-11, 1EDEPS: con el scroll sin tocar, document.querySelectorAll
+                // devolvía 11 filas USD, todas viejas; tras barrer el scroll completo
+                // aparecieron 34, incluidas las 3 facturas recién cargadas con la fecha MÁS
+                // NUEVA). Leer sin recorrer el scroll deja afuera lo que no entra en el
+                // viewport inicial — para proveedores con poco historial coincide con la
+                // grilla completa (por eso nunca se notó antes), pero para proveedores con
+                // años de invoices acumulados (como 1EDEPS) deja 'latest' desactualizado y
+                // el PAYMENT DATE TO calculado (ver _last_day_of_next_month) queda ANTES de
+                // los invoices nuevos — el Select Invoice Lines real los busca con ese filtro
+                // y da FOUND=0 aunque el invoice exista.
+                //
+                // Dedup por ITEM (td.tpcol-item, el número de comprobante contable —
+                // "ERFI002834" — único por fila) en vez de por índice de scroll: el
+                // buffer de virtualización se solapa entre pasos, así que la misma fila
+                // puede verse más de una vez.
+                //
+                // Hace falta un sleep entre cada scroll: moverlo de una sola vez en un loop
+                // síncrono no le da tiempo a Angular (zone.js) de correr su ciclo de change
+                // detection, así que querySelectorAll sigue devolviendo las mismas filas de
+                // antes del scroll (confirmado en vivo: loop sin esperas quedó en 2 filas
+                // en vez de 34).
                 const num = (s) => parseFloat((s || '0').replace(/,/g, '')) || 0;
-                const rows = Array.from(document.querySelectorAll('tr.tpgrid'));
+                const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+                const grid = document.querySelector('tp-grid.tpgrid');
+                const seen = new Map();
+                // REFERENCE de invoices que YA tienen un pago aplicado (ver docstring de
+                // read_invoice_summary_by_currency) — se arma durante el mismo barrido de
+                // scroll, filtrando al final, porque una fila Cheque puede aparecer antes o
+                // después de sus invoices dentro del orden cronológico de la grilla.
+                const paidRefs = new Set();
+                const collect = () => {
+                    const rows = Array.from(document.querySelectorAll('tr.tpgrid'));
+                    for (const r of rows) {
+                        const rowCur = (r.querySelector('td.tpcol-currency')?.textContent || '').trim();
+                        if (rowCur !== cur) continue;
+                        const ref = (r.querySelector('td.tpcol-transactionreference')?.textContent || '').trim();
+                        if (!ref.includes(code)) continue;
+                        const type = (r.querySelector('td.tpcol-transactiontype')?.textContent || '').trim();
+                        if (type !== 'Invoice') {
+                            const related = (r.querySelector('td.tpcol-relatedreference')?.textContent || '').trim();
+                            if (related) paidRefs.add(related);
+                            continue;
+                        }
+                        const item = (r.querySelector('td.tpcol-item')?.textContent || '').trim();
+                        const date = (r.querySelector('td.tpcol-date')?.textContent || '').trim();
+                        const amt = num(r.querySelector('td.tpcol-transactionamount')?.textContent);
+                        if (!date || !item) continue;
+                        seen.set(item, { date, amt, ref });
+                    }
+                };
+                if (!grid) {
+                    collect();
+                } else {
+                    grid.scrollTop = 0;
+                    await sleep(150);
+                    let prevTop = -1;
+                    let stepsLeft = 80;
+                    while (stepsLeft > 0) {
+                        collect();
+                        if (grid.scrollTop === prevTop) break;
+                        prevTop = grid.scrollTop;
+                        grid.scrollTop += grid.clientHeight * 0.6;
+                        await sleep(120);
+                        stepsLeft--;
+                    }
+                }
                 const out = { dates: [], total: 0 };
-                for (const r of rows) {
-                    const type = (r.querySelector('td.tpcol-transactiontype')?.textContent || '').trim();
-                    if (type !== 'Invoice') continue;
-                    const rowCur = (r.querySelector('td.tpcol-currency')?.textContent || '').trim();
-                    if (rowCur !== cur) continue;
-                    const ref = (r.querySelector('td.tpcol-transactionreference')?.textContent || '').trim();
-                    if (!ref.includes(code)) continue;
-                    const date = (r.querySelector('td.tpcol-date')?.textContent || '').trim();
-                    const amt = num(r.querySelector('td.tpcol-transactionamount')?.textContent);
-                    if (!date) continue;
+                for (const { date, amt, ref } of seen.values()) {
+                    if (paidRefs.has(ref)) continue;
                     if (!out.dates.includes(date)) out.dates.push(date);
                     out.total += amt;
                 }

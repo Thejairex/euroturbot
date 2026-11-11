@@ -7,12 +7,14 @@
 | T001 | Commitear y validar en TourplanNX el cambio de proveedores DELETED → estado `disabled` (`pipeline.py`, `tracker.py`, `creditor_search.py`) | in_progress | high | — |
 | T002 | Confirmar/ajustar el rango `PROCESS_SERVICE_DATE_FROM`/`_TO` en `config/settings.py` (actualmente 2007-01-01..2010-12-31) y decidir si vuelve a `None`/`None` tras el backfill puntual | in_progress | high | T001 |
 | T003 | Commitear extensión de `save_summary_report` a `checks/main.py` (reporte `resumen_cheques.md`) | in_progress | medium | — |
-| T004 | Actualizar CLAUDE.md: corregir la sección de Tracker (dice SQLite/`outputs/tracker.db`, el código ya usa PostgreSQL vía `migrate_to_pg.py`) | pending | high | — |
+| T004 | Actualizar CLAUDE.md: corregir la sección de Tracker (dice SQLite/`outputs/tracker.db`, el código ya usa PostgreSQL vía `migrate_to_pg.py`) | done (2026-11-03) | high | — |
 | T005 | Cuantificar en la DB cuántos de los ~332k vouchers `pending` restantes son de proveedores DELETED (detectables sin abrir la lupa) vs. vouchers puntuales inexistentes en AP (propuesta abierta en `conclusion.md`) | pending | medium | T001 |
 | T006 | Confirmar si el caso puntual 1AIR01 (vouchers 1683852/1683853, pending sin decisión en la corrida anterior) quedó resuelto como `skipped`/`disabled` en la próxima pasada | pending | medium | T001 |
-| T007 | Documentar/confirmar variables de entorno nuevas para Postgres (`DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`) en `.env.example` | pending | medium | T004 |
+| T007 | Documentar/confirmar variables de entorno nuevas para Postgres (`DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`) en `.env.example` | done (ya estaba en `.env.example`, confirmado 2026-11-03) | medium | T004 |
 | T008 | Evaluar agregar tests o al menos smoke tests para el pipeline (hoy no hay suite ni linter, verificación manual vía `--test --row N`) | pending | low | — |
 | T009 | Revisar si el trade-off de selección masiva de vouchers (SELECT ALL + rangos densos, fail-closed) sigue vigente o si ya se resolvió por completo (ver memoria `project_bug_sobreseleccion_vouchers`) | pending | medium | — |
+| T010 | Investigar por qué el pipeline de invoices cargó algunos invoices con AMOUNT=0.00 (ej. `1COR06/USD`, `1ACO01/USD` — al menos 58 de 96 proveedores reprocesados el 2026-11-11 quedaron así); descubierto investigando falsos `FOUND=0` en cheques, no es un bug del pipeline de cheques | pending | high | — |
+| T011 | `1USH06` y otros proveedores con historial muy grande (scrollHeight/clientHeight ~1324x) siguen dando `FOUND=0` en cheques porque el tope de 80 pasos de scroll de `read_invoice_summary_by_currency` no llega a cubrir todo el historial — evaluar usar el filtro server-side "DATE FROM" para acotar antes de scrollear | pending | medium | — |
 
 ## Notas
 

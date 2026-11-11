@@ -26,6 +26,16 @@ Automatizar la carga de pagos/facturas de proveedores en TourplanNX (facturació
 - Filtro de corrida por rango de `Service_Date` (`PROCESS_SERVICE_DATE_FROM`/`_TO` en `config/settings.py`, actualmente fijado a 2007-01-01..2010-12-31) — filas fuera de rango quedan `pending` sin tocar.
 - `save_summary_report` extendido a `checks/main.py` (pipeline de cheques) con su propio manejo de excepciones/`KeyboardInterrupt` y reporte `resumen_cheques.md`.
 
+## Sesión 2026-11-11 — fixes en pipeline de cheques (sin commitear)
+
+- `checks/cheque_creator.py` (`read_invoice_summary_by_currency`): dos fixes aplicados y confirmados en vivo contra TourplanNX (ver [DECISIONS.md](DECISIONS.md)):
+  1. La grilla de Transactions es virtualizada — ahora se recorre el scroll completo antes de calcular el total/fecha de invoices pendientes (antes solo leía lo visible en el viewport inicial).
+  2. Se excluyen del total los invoices que ya tienen un pago aplicado (detectado vía `td.tpcol-relatedreference` de filas tipo "Cheque").
+- `checks/cheque_pipeline.py`: nuevo guard que saltea (en vez de intentar crear un cheque) cuando el total pendiente da $0.00 tras excluir lo ya pagado, dejando un motivo explícito en el tracker ("Invoices pendientes cargados en $0.00 — revisar carga de invoices").
+- Reprocesados los 172 proveedores que habían fallado históricamente con `FOUND=0`: 76 cheques nuevos creados OK; de los 96 que seguían fallando, 58 resultaron ser el caso "ya pagado + invoice nuevo en $0.00" (ahora se saltean con motivo claro), 13 siguen en `FOUND=0` genuino (incluye `1USH06`, ver T011), resto sin invoices en la grilla para esa moneda.
+- Hallazgo nuevo sin resolver: invoices cargados con AMOUNT=0.00 por el pipeline de invoices (no el de cheques) — ver T010.
+- **Pendiente**: no se hizo `git commit` de estos cambios (política del proyecto: solo commitear cuando el usuario lo pida explícitamente).
+
 ## Funcionalidades pendientes importantes
 
 - Por confirmar: si el `disabled` para proveedores DELETED ya fue validado en TourplanNX real o sigue en prueba (el diff está sin commitear).

@@ -52,6 +52,14 @@
 
 ---
 
+### Lectura de invoices pendientes en la grilla virtualizada de Transactions (cheques)
+
+- **Contexto**: `read_invoice_summary_by_currency` (`checks/cheque_creator.py`) necesita calcular, por proveedor+moneda, el total y la fecha más nueva de los invoices nuestros aún sin pagar, para armar el cheque y el filtro PAYMENT DATE TO de "Select Invoice Lines". La grilla `tp-grid.tpgrid` es virtualizada (el DOM solo renderiza las filas visibles del scroll actual) y mezcla filas tipo "Invoice" con filas tipo "Cheque" ya aplicadas contra invoices previos.
+- **Decisión tomada** (2026-11-11): (1) recorrer el scroll completo de la grilla (hasta 80 pasos, con sleeps entre cada uno para que Angular re-renderice) en vez de leer `tr.tpgrid` una sola vez, acumulando filas por `td.tpcol-item`. (2) Excluir del total/fecha cualquier invoice cuya REFERENCE aparezca como `td.tpcol-relatedreference` ("APPLY") de una fila que no sea tipo "Invoice" (p. ej. "Cheque") — esa columna señala qué invoice saldó ese pago, así que su presencia significa que el invoice ya está pagado y no debe sumarse de nuevo.
+- **Consecuencias / trade-offs**: confirmado en vivo que ambos problemas eran reales y causaban falsos `FOUND=0` en "Select Invoice Lines" (277/306 fallos históricos aprox. por el primero; al menos 58 de 96 proveedores reprocesados el 2026-11-11 por el segundo). Límite conocido sin resolver: el tope de 80 pasos de scroll no alcanza a cubrir el historial completo de proveedores muy grandes (`1USH06`, ratio scrollHeight/clientHeight ~1324x) — para esos casos el 'latest' sigue quedando desactualizado. Hallazgo colateral sin resolver: se encontraron invoices nuevos cargados con AMOUNT=0.00 (ej. `1COR06/USD`, `1ACO01/USD`, al menos 58 casos) — posible bug en el pipeline de carga de invoices, no en el de cheques; no investigado en esta sesión.
+
+---
+
 ### Dockerización del monitor (no del pipeline CLI)
 
 - **Contexto**: `docker-compose.yml` define solo el servicio `euroturbot-monitor` (FastAPI + dashboard), montando `input/`, `processed/`, `outputs/` como volúmenes y exponiendo el puerto 8500→8000.
