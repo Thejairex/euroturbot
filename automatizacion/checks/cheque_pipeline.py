@@ -193,7 +193,20 @@ def run_cheque_pipeline(page, stats, tracker: ProcessTracker | None = None,
                 # de invoices, no de cheques. Mejor saltarlo con un motivo explícito que
                 # abrir un cheque por $0.00 en TourplanNX (que además daría FOUND=0 igual,
                 # pero quedaría registrado como el mismo error genérico que los demás).
+                #
+                # is_cheque_done ANTES de escribir: si este par ya tiene un cheque 'ok' de
+                # una corrida anterior y, aparte, el proveedor cargó un invoice nuevo en
+                # $0.00 para la misma moneda, sin este chequeo se pisaba el registro 'ok'
+                # real (con su reference/invoice_reference verdaderos) por uno 'failed'
+                # con una reference inventada — el cheque en TourplanNX seguía existiendo
+                # intacto, pero nuestro tracker mentía. Confirmado en vivo (2026-11-11/12):
+                # 3 pares bajaron de 'ok' a 'failed' en la corrida completa del backlog
+                # antes de este fix.
                 if abs(summary[currency]["total"]) < 0.01:
+                    if tracker and tracker.is_cheque_done(supplier_code, currency):
+                        log.info("  %s/%s ya tiene cheque ok — skip ($0.00 no pisa el registro)",
+                                  supplier_code, currency)
+                        continue
                     log.warning("  %s: moneda %s con invoices sin pagar cargados en $0.00 "
                                 "— skip (revisar carga de invoices)", supplier_code, currency)
                     if tracker:
