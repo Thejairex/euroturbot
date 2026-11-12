@@ -60,6 +60,14 @@
 
 ---
 
+### Guardado de cheques fail-closed ante "Cheque total mismatch"
+
+- **Contexto**: `save_cheque` (`checks/cheque_creator.py`) confirmaba con YES, a ciegas y sin loguear el remainder real, cualquier warning "Cheque total mismatch" al guardar. Confirmado en vivo (2026-11-11, `1EURO1/USD`): CHEQUE TOTAL se calculó en 18.291,67 a partir de `read_invoice_summary_by_currency` (grilla con scroll-cap de 80 pasos, ver el límite conocido de la decisión anterior sobre T011), pero el SELECT ALL real de "Select Invoice Lines" encontró 34.166 invoices — un descuadre de esa escala, confirmado con YES, habría guardado un cheque con el total mal cargado. Grep en `automation.log` (string exclusivo de `cheque_creator.py`): 1.484 confirmaciones YES ciegas en todo el historial del proyecto, sin que ninguna quedara registrada con su remainder real. Mismo patrón que ya causó el bug de sobre-selección de 1006 facturas en el pipeline de invoices (ver "Selección de vouchers: SELECT ALL + rangos densos..." arriba), resuelto ahí yendo a fail-closed — el cheque nunca había aplicado el mismo criterio.
+- **Decisión tomada** (2026-11-12): `save_cheque` ahora confirma NO (no YES) y levanta `ChequeTotalMismatchError` cuando aparece el warning; `create_cheque` aborta la transacción (como con cualquier otra excepción) y el pipeline marca el par `failed` con el motivo, en vez de guardar el cheque con el total mal cargado.
+- **Consecuencias / trade-offs**: cheques que antes se guardaban igual con un descuadre ahora quedan `failed` y requieren revisión manual (no hay forma automática de recalcular el CHEQUE TOTAL correcto sin resolver primero el scroll-cap de T011, causa raíz probable de la mayoría de estos casos). Queda sin resolver si alguno de los 1.484 casos históricos (anteriores a este fix) ya dejó un cheque con total incorrecto en TourplanNX — el log nunca guardó el remainder real, así que no se puede auditar retroactivamente solo con logs (ver T013/T015 en TASKS.md).
+
+---
+
 ### Dockerización del monitor (no del pipeline CLI)
 
 - **Contexto**: `docker-compose.yml` define solo el servicio `euroturbot-monitor` (FastAPI + dashboard), montando `input/`, `processed/`, `outputs/` como volúmenes y exponiendo el puerto 8500→8000.

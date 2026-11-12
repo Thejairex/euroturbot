@@ -48,6 +48,21 @@ class ReferenceExistsError(Exception):
     Reference Exists) — create_cheque la captura y reintenta con otra referencia."""
 
 
+class ChequeTotalMismatchError(Exception):
+    """El CHEQUE TOTAL no coincide con el total real de invoices seleccionados (warning
+    "Cheque total mismatch" al hacer SAVE) — save_cheque aborta en vez de confirmar YES.
+
+    Confirmado en vivo (2026-11-11, 1EURO1/USD): CHEQUE TOTAL se calculó en 18.291,67 a
+    partir de read_invoice_summary_by_currency (grilla con scroll-cap de 80 pasos, ver
+    T011 en TASKS.md), pero el SELECT ALL real de "Select Invoice Lines" encontró 34.166
+    invoices — un descuadre de esa escala, confirmado con YES, guardaría un cheque con
+    el total mal cargado. Mismo patrón que ya causó el bug de sobre-selección de 1006
+    facturas en el pipeline de invoices (ver DECISIONS.md, "Selección de vouchers: SELECT
+    ALL + rangos densos..."), resuelto ahí yendo a fail-closed. El cheque nunca había
+    aplicado el mismo criterio: automation.log tiene 1.484 confirmaciones YES ciegas en
+    todo el historial del proyecto, sin loguear el remainder real en ningún caso."""
+
+
 # SAVE_TIMEOUT_MS (120s, de modules/transaction_creator.py) alcanza para los chunks de
 # ~200 vouchers del pipeline de invoices, pero no para cheques con selecciones enormes
 # — confirmado en vivo (2026-09-30, 1ING01): 21.555 invoices seleccionados, SAVE seguía
@@ -813,11 +828,17 @@ def confirm_and_select_invoices(page: Page, payment_due_date: str, supplier_code
     # NO se tilda a mano una tanda de N checkboxes: confirmado en vivo (2026-09-30,
     # 1ATRA1) que esta grilla es de selección ÚNICA por fila (tildar una fila desmarca
     # la anterior — el contador "Selected" nunca pasa de 1, sin importar cuántas filas
-    # se clickeen). SELECT ALL es el único mecanismo real de selección múltiple; lo que
-    # antes se atribuía a "timeout de guardado por escala" (1ING01/1EURO1/1AER01) era en
-    # realidad el error de REFERENCE duplicada ya manejado más arriba (ver
-    # ReferenceExistsError) — SELECT ALL ya viene probado con 1000+ invoices sin
-    # problema (1AER01/USD: 1094, confirmado en una corrida anterior).
+    # se clickeen). SELECT ALL es el único mecanismo real de selección múltiple y viene
+    # probado con 1000+ invoices sin problema (1AER01/USD: 1094, confirmado en una
+    # corrida anterior).
+    #
+    # CORRECCIÓN (2026-11-12): el comentario previo acá atribuía TODO timeout de SAVE en
+    # selecciones grandes (1ING01/1EURO1/1AER01) al error de REFERENCE duplicada
+    # (ReferenceExistsError) — resultó incompleto. Confirmado en vivo (2026-11-11,
+    # 1EURO1/USD): el timeout de SAVE fue un caso genuino de CHEQUE TOTAL mal calculado
+    # (18.291,67 por el scroll-cap de read_invoice_summary_by_currency, ver T011) contra
+    # un SELECT ALL real de 34.166 invoices — sin ningún "Reference Exists" de por medio.
+    # Ver ChequeTotalMismatchError.
     if not _select_all_and_wait_ok(page):
         log.warning("    OK no se habilitó tras SELECT ALL (selección no registró) — abortando")
         _dump_modal_state(page, "cheque_ok_no_habilita")
@@ -923,11 +944,16 @@ def save_cheque(page: Page) -> None:
     """Guarda el cheque (Insert Cheque) clickeando SAVE.
 
     Tras SAVE pueden aparecer dos modales:
-      1. "Warning, Cheque total mismatch" (NO/YES) si el REMAINDER != 0 → se confirma YES
-         (defensa; con CHEQUE TOTAL = suma de invoices normalmente NO aparece).
+      1. "Warning, Cheque total mismatch" (NO/YES) si el REMAINDER != 0 → fail-closed:
+         se confirma NO y se levanta ChequeTotalMismatchError (ver su docstring). El
+         caller (create_cheque) aborta la transacción y propaga el error para que el
+         pipeline lo marque failed en vez de guardar un cheque con el total mal cargado.
       2. "Output Documents" (generar el PDF del cheque) → se cierra con EXIT (el cheque
          ya quedó guardado; no generamos el documento).
     Señal de guardado = el modal Insert Cheque deja de estar abierto.
+
+    Raises:
+        ChequeTotalMismatchError: si apareció el warning de descuadre.
     """
     dialogs_before = page.get_by_role("dialog").count()
     dialog = page.get_by_role("dialog").last
@@ -936,15 +962,18 @@ def save_cheque(page: Page) -> None:
     save_btn.click(force=True)
     page.wait_for_timeout(1000)
 
-    # 1. Warning de descuadre (si el total no cuadra): confirmar YES.
-    try:
-        warning = page.get_by_role("dialog").filter(has_text="Cheque total mismatch")
-        if warning.count() > 0:
-            warning.last.get_by_role("button", name="YES").click()
-            log.info("    Warning de descuadre confirmado (YES)")
-            page.wait_for_timeout(800)
-    except Exception:
-        pass
+    # 1. Warning de descuadre (si el total no cuadra): fail-closed, NO confirmar YES a
+    # ciegas (ver ChequeTotalMismatchError) — se cancela con NO y se aborta el guardado.
+    warning = page.get_by_role("dialog").filter(has_text="Cheque total mismatch")
+    if warning.count() > 0:
+        mismatch_text = (warning.last.inner_text() or "").replace("\n", " ").strip()
+        try:
+            warning.last.get_by_role("button", name="NO").click(force=True)
+        except Exception:
+            pass
+        page.wait_for_timeout(500)
+        raise ChequeTotalMismatchError(
+            f"Cheque total mismatch — guardado abortado (fail-closed): {mismatch_text[:300]}")
 
     # 2. Modal "Output Documents": cerrar con EXIT (cheque ya guardado, sin PDF).
     #    También se chequea "Transaction error" en cada vuelta (ver
