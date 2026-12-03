@@ -69,6 +69,14 @@
 
 ---
 
+### Navegación a Transactions: `.first` en TODOS los locators de ACCOUNTING/TRANSACTIONS
+
+- **Contexto**: `navigate_to_transactions` (`modules/supplier_nav.py`) ya usaba `.first` en el `.click()` de `TRANSACTIONS`, pero no en su `expect(...).to_be_visible()`, y no lo usaba en absoluto para `ACCOUNTING` (ni expect ni click). Confirmado en vivo (2026-12-03, overnight run sobre `Datos 5 TK 110390.xlsx`): justo tras un ciclo sesión-expirada→relogin, el `<nav>` quedó con el árbol duplicado (mismo patrón de pooling de Angular que dialogs), y el `expect()` de `ACCOUNTING` tiraba `strict mode violation: resolved to 2 elements` para el 100% de los proveedores procesados (no solo el primero tras el relogin) hasta que se aplicó el fix.
+- **Decisión tomada**: agregar `.first` de forma simétrica a los cuatro puntos (expect + click, de ACCOUNTING y de TRANSACTIONS), en vez de confiar en que el click aislado ya alcanzaba.
+- **Consecuencias / trade-offs**: el proceso que ya estaba corriendo con el bug cargado en memoria tuvo que detenerse y relanzarse manualmente — un fix de código no se aplica a un proceso Python ya en ejecución. Las filas que habían fallado por este bug se reintentan solas en la próxima corrida (comportamiento ya existente de `reset_failed_to_pending`, 1 vez por ejecución).
+
+---
+
 ### Dockerización del monitor (no del pipeline CLI)
 
 - **Contexto**: `docker-compose.yml` define solo el servicio `euroturbot-monitor` (FastAPI + dashboard), montando `input/`, `processed/`, `outputs/` como volúmenes y exponiendo el puerto 8500→8000.

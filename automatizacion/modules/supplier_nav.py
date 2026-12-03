@@ -32,16 +32,26 @@ def navigate_to_transactions(page: Page) -> None:
     click_hamburger(page)
 
     nav = page.locator("nav")
-    expect(nav.get_by_text("ACCOUNTING")).to_be_visible(timeout=NAV_TIMEOUT)
-    nav.get_by_text("ACCOUNTING").click(force=True)
+    # .first en TODO (expect + click): confirmado en vivo (2026-12-03, justo tras un
+    # relogin por sesión expirada) que el <nav> puede quedar con el árbol duplicado
+    # ("strict mode violation: ... resolved to 2 elements") — mismo patrón de pooling
+    # de Angular ya visto en otros componentes de este proyecto (dialogs, etc.), acá
+    # aparentemente disparado por el restore-de-sesión-fallido+relogin. Sin .first en
+    # el expect(), el primer proveedor de la corrida fallaba aunque el click de
+    # TRANSACTIONS ya usaba .first más abajo (inconsistencia que dejaba el bug mitigado
+    # a medias).
+    accounting = nav.get_by_text("ACCOUNTING").first
+    expect(accounting).to_be_visible(timeout=NAV_TIMEOUT)
+    accounting.click(force=True)
     page.wait_for_timeout(500)
 
     # "Loading data..." puede reaparecer recién ACÁ (ej. al expandir ACCOUNTING dispara
     # una carga propia de esa sección) — confirmado en vivo (2026-09-30, 1EURO1): el
     # chequeo de arriba no alcanzaba porque en ese momento todavía no había aparecido.
     _wait_for_loading_data(page)
-    expect(nav.get_by_text("TRANSACTIONS")).to_be_visible(timeout=NAV_TIMEOUT)
-    nav.get_by_text("TRANSACTIONS").first.click(force=True)
+    transactions = nav.get_by_text("TRANSACTIONS").first
+    expect(transactions).to_be_visible(timeout=NAV_TIMEOUT)
+    transactions.click(force=True)
     page.wait_for_timeout(500)
 
 
