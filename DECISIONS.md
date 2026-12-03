@@ -77,6 +77,22 @@
 
 ---
 
+### Hallazgo: TourplanNX es 100% operable vía su API JSON interna, sin DOM
+
+- **Contexto**: a pedido del usuario ("¿podemos investigar la forma de usar la API de tourplan sin pasar por las páginas?"), se investigó en vivo (Chrome DevTools, 2026-12-03) si el flujo completo de carga de invoices + creación de cheques se puede hacer sin Playwright/DOM. El código ya venía usando de forma puntual un endpoint de lectura (`Accounting.svc/json/GetAccountingTransactions`, vía `page.evaluate(fetch(...))` en `core/pipeline.py` y `consultar_refs.py`), lo cual sugería que existía una capa JSON completa detrás del Angular.
+- **Confirmado end-to-end con una fila real** (`1ADID1/USD`, row_index 8341, voucher 677157, `$93.80`):
+  1. **Login**: `POST /tourplannx/system/login` con `{"commonParams":{"AuthTourplanUser":...,"AuthTourplanPassword":...}}` — texto plano, sin CSRF ni captcha. Devuelve cookie `TPT_|tourplannx=<JWT>` (`httpOnly`, `samesite=lax`) — **reproducible 100% con un cliente HTTP puro (`requests.Session()`), sin browser**. El `sessionStorage` que repuebla `core/session.py` resultó ser solo preferencias de UI (grillas/columnas), no autenticación.
+  2. **Buscar/abrir proveedor**: `Supplier.svc/json/GetSuppliers` `{"Codes":["1ADID1"], ...}` → devuelve el registro completo, incluyendo `"Deleted": false` — reemplaza de raíz la detección por texto "DELETED" en el DOM.
+  3. **Resolver voucher(s) para una invoice**: `Accounting.svc/json/GetCreditorVoucherDetails` `{RequestSupplier, VoucherNumberFrom, VoucherNumberTo, InvoiceCurrency, CurrentInvoiceState}` → devuelve costo/impuesto/cuenta contable del voucher. **Reemplaza TODO el diálogo "Select Vouchers" (lupa, rango, SEARCH, tildado fila por fila)** — soporta rango (`From`/`To`) igual que el chunking actual.
+  4. **Guardar la invoice**: `Accounting.svc/json/CreateAPInvoice` con el mismo body, primero `"SaveChanges":false` (dry-run/validación, devuelve `TransactionId` negativo) y después `"SaveChanges":true` (commit real, devuelve `TransactionId` positivo). Confirmado: creó la invoice real `INV83411ADID1`, `TransactionId=194258`.
+  5. **Armar cabecera de cheque**: `Accounting.svc/json/GetAPChequeHeaderDetails` `{HeaderDetails:{...}, BuildChequeStructure:true}`.
+  6. **Guardar el cheque**: `Accounting.svc/json/CreateAPCheque` `{Cheque:{..., Lines:[{PaidThisCheque, InvoiceLineNumber, InvoiceTransactionId}]}, SaveChanges:true}` — enlaza directo por `InvoiceTransactionId` (el `TransactionId` devuelto en el paso 4), **sin pasar por el diálogo "Select Invoice Lines"** en absoluto. Confirmado: creó el cheque real `OP83411ADID1`, `TransactionId=194260`.
+  - Fila y cheque de prueba marcados `ok` a mano en el tracker tras confirmar que son reales (no se perdió ni duplicó nada).
+- **Decisión tomada**: ninguna todavía — este hallazgo se documenta para que el usuario decida el alcance (reescribir el pipeline entero sobre HTTP puro, migrar gradualmente invoices+cheques manteniendo Playwright solo para casos no mapeados, o no tocar nada por ahora). No se intentó mapear el flujo completo de Create Transaction para CREDIT NOTE, ni casos con selección masiva por rango de fechas (`Service Date To`) usado en el modo "masivo por moneda" del pipeline actual — probablemente `GetCreditorVoucherDetails` con `VoucherNumberFrom`/`To` amplio cubre el mismo caso, pero no se probó en vivo.
+- **Consecuencias / trade-offs si se adopta**: eliminaría de raíz TODA la clase de bugs de esta sesión y anteriores (T016 nav duplicado, T017 bache post-`open_supplier`, dialog pooling de Angular, timeouts de "Select Vouchers"/"Select Invoice Lines", EXIT que queda readonly) porque deja de tocarse el DOM para escritura. Contras: es una reescritura no trivial de `modules/transaction_creator.py` y `checks/cheque_creator.py` (y posiblemente `creditor_search.py`/`supplier_nav.py`), sin entorno de prueba (ver bloqueo ya conocido "Producción sin entorno de prueba"), y requiere mapear/validar cada variante de flujo (chunking real por rango denso, manejo de "Cheque total mismatch"/"Reference Exists" como respuesta JSON en vez de diálogo, etc.) antes de confiar en ella para producción.
+
+---
+
 ### Dockerización del monitor (no del pipeline CLI)
 
 - **Contexto**: `docker-compose.yml` define solo el servicio `euroturbot-monitor` (FastAPI + dashboard), montando `input/`, `processed/`, `outputs/` como volúmenes y exponiendo el puerto 8500→8000.
