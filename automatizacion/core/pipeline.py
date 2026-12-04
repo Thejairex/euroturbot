@@ -9,6 +9,8 @@ import pandas as pd
 
 from config.settings import (
     BASE_DIR,
+    CHEQUE_PAYMENT_TYPE,
+    CHEQUE_REFERENCE_PREFIX,
     MAX_VOUCHERS_PER_SUPPLIER,
     MAX_VOUCHERS_DEFER_THRESHOLD,
     MAX_CHUNKS_PER_SUPPLIER_PER_RUN,
@@ -23,6 +25,7 @@ from config.settings import (
 from config.urls import spa_url
 from checks.cheque_creator import read_invoice_summary_by_currency
 from checks.cheque_pipeline import emit_cheque_for_currency, load_exempt_suppliers
+from core.backend import PlaywrightBackend
 from core.exceptions import SupplierNotFoundError
 from core.grouping import group_rows_by_supplier, write_skipped_report, write_oversized_report
 from data.tracker import ProcessTracker
@@ -31,15 +34,8 @@ from modules.login import ensure_logged_in
 from modules.supplier_nav import navigate_to_transactions, exit_supplier
 from modules.transaction_creator import (
     create_transaction,
-    create_bulk_transaction,
-    confirm_bulk_transaction,
-    add_vouchers_via_search,
-    read_invoice_totals,
-    save_invoice,
-    invoice_tolerance,
     abort_transaction,
     VoucherSearchTimeout,
-    ReferenceExistsError,
     InvoiceMismatchError,
     InvoiceSaveError,
 )
@@ -255,20 +251,58 @@ def _read_existing_references(page, supplier_code: str) -> dict[str, set[str]]:
         return {}
 
 
+def _emit_cheque_via_backend(backend, tracker: ProcessTracker | None, supplier_code: str,
+                              currency: str, row_index: int, due, total: float,
+                              search_until_date: str | None = None) -> str:
+    """Igual que checks.cheque_pipeline.emit_cheque_for_currency pero vía `backend` en vez
+    de `page` directo — se usa desde el camino chunked (ver core/backend.py), sin tocar
+    checks/cheque_pipeline.py (sigue siendo el que usa run_cheque_pipeline/process_row).
+    Devuelve 'ok' | 'skipped' | 'failed'."""
+    if tracker and tracker.is_cheque_done(supplier_code, currency):
+        log.info("  %s/%s ya tiene cheque ok — skip (idempotencia)", supplier_code, currency)
+        return "skipped"
+    reference = f"{CHEQUE_REFERENCE_PREFIX}{row_index}{supplier_code}"
+    invoice_reference = f"INV{row_index}{supplier_code}"
+    try:
+        found = backend.create_cheque(supplier_code, currency, reference, total, due,
+                                      CHEQUE_PAYMENT_TYPE, search_until_date)
+        if tracker:
+            if found and found > 0:
+                tracker.mark_cheque_ok(supplier_code, currency, reference, due,
+                                       invoice_reference=invoice_reference)
+                return "ok"
+            tracker.mark_cheque_failed(
+                supplier_code, currency, reference,
+                "Select Invoice Lines sin invoices (FOUND=0)", due,
+                invoice_reference=invoice_reference)
+            return "failed"
+    except Exception as e:
+        log.error("  Cheque %s/%s FAILED: %s", supplier_code, currency, e)
+        if tracker:
+            tracker.mark_cheque_failed(supplier_code, currency, reference, str(e), due,
+                                       invoice_reference=invoice_reference)
+        return "failed"
+    return "failed"
+
+
 def _cargar_chunk_factura(
-    page, supplier_code, currency, chunk_records, select_all, piso=1,
+    backend, supplier_code, currency, chunk_records, select_all, piso=1,
     tracker=None, filename=None,
 ):
-    """Carga un chunk de records como UNA factura (INSERT → create_bulk → confirm →
-    lupa SELECT ALL → SAVE).
+    """Carga un chunk de records como UNA factura, vía `backend.create_invoice_chunk()`
+    (INSERT → create_bulk → confirm → lupa SELECT ALL → SAVE para PlaywrightBackend;
+    GetCreditorVoucherDetails + CreateAPInvoice para ApiBackend — ver core/backend.py).
 
     Actualiza el tracker inmediatamente al terminar cada chunk (ok o failed), de modo
     que un reinicio solo reintenta los chunks que realmente fallaron sin duplicar los
     que ya se guardaron en TourplanNX.
 
-    Si el SEARCH da timeout (VoucherSearchTimeout), aborta y sub-divide el chunk por
-    rango (mitades) reintentando cada mitad como su propia factura, hasta un piso de
-    `piso` vouchers. Los chunks irrecuperables se devuelven como fallidos.
+    Si el SEARCH da timeout (VoucherSearchTimeout), sub-divide el chunk por rango
+    (mitades) reintentando cada mitad como su propia factura, hasta un piso de `piso`
+    vouchers. Los chunks irrecuperables se devuelven como fallidos. `backend` ya se hace
+    cargo de abortar la transacción ante cualquier excepción (ver PlaywrightBackend/
+    ApiBackend.create_invoice_chunk), así que este nivel solo clasifica/loguea/marca
+    tracker — no repite el abort.
 
     Returns:
         (ok_indices, failed_indices, skipped_indices, fail_reason) — filas cargadas / fallidas
@@ -276,74 +310,46 @@ def _cargar_chunk_factura(
         fallo (str específico para las failed, o None si no hubo fallo).
     """
     indices = [r["row_index"] for r in chunk_records]
-    vouchers = [r["voucher"] for r in chunk_records]
-    nums = [_voucher_int(r["voucher"]) for r in chunk_records if _voucher_int(r["voucher"])]
-    vfrom = str(min(nums)) if nums else None
-    vto = str(max(nums)) if nums else None
-    total = sum(float(r.get("product_cost") or 0) for r in chunk_records)
     ref = f"INV{chunk_records[0]['row_index']}{supplier_code}"
 
     try:
-        page.locator("#creditorview").get_by_role("button", name="INSERT").click()
-        create_bulk_transaction(page, total, currency, ref)
-        try:
-            confirm_bulk_transaction(page)
-        except ReferenceExistsError:
+        result = backend.create_invoice_chunk(supplier_code, currency, chunk_records, ref)
+
+        if result.already_existed:
             # La referencia ya existe en TourplanNX (no la detectó _read_existing_references).
             # Marcar ok: la factura está guardada.
-            log.info("    Chunk %s: 1038 Reference Exists — ya guardado, marcando %d filas ok", ref, len(indices))
-            try:
-                abort_transaction(page)
-            except Exception:
-                pass
+            log.info("    Chunk %s: 1038 Reference Exists — ya guardado, marcando %d filas ok",
+                      ref, len(result.ok_indices))
             if tracker and filename:
-                tracker.mark_rows_ok_bulk(filename, indices, reference=ref)
-            return (indices, [], [], None)
-        result = add_vouchers_via_search(page, vouchers, vfrom, vto, select_all=select_all)
-        # Mapear vouchers cargados → filas. Solo se tildaron vouchers NUESTROS (nunca
-        # ajenos), así que loaded_recs es un subconjunto correcto del chunk.
-        loaded_set = {str(v).replace(",", "").strip() for v in result["loaded"]}
-        loaded_recs = [r for r in chunk_records
-                       if str(r["voucher"]).replace(",", "").strip() in loaded_set]
-        loaded_idx = [r["row_index"] for r in loaded_recs]
-        notfound_idx = [r["row_index"] for r in chunk_records if r["row_index"] not in set(loaded_idx)]
+                tracker.mark_rows_ok_bulk(filename, result.ok_indices, reference=ref)
+            return (result.ok_indices, [], [], None)
 
-        if not loaded_recs:
+        if not result.ok_indices:
             # Ningún voucher nuestro está en la lupa (no disponibles en TourplanNX).
             # Se saltean (no es reintentable) — igual criterio que el modo chico.
             log.warning("    Chunk %s: ningún voucher del Excel en la lupa — %d filas skipped", ref, len(indices))
-            abort_transaction(page)
             if tracker and filename:
                 tracker.mark_rows_skipped_bulk(filename, indices)
             return ([], [], indices, None)
 
-        if notfound_idx:
-            log.warning("    Chunk %s: %d/%d vouchers no en la lupa → se cargan los %d hallados, "
-                        "el resto skipped: %s",
-                        ref, len(notfound_idx), len(vouchers), len(loaded_recs), result.get("not_found"))
+        if result.skipped_indices:
+            log.warning("    Chunk %s: %d/%d vouchers no en la lupa → se cargan los %d hallados, el resto skipped",
+                        ref, len(result.skipped_indices), len(indices), len(result.ok_indices))
 
-        # Validar contra el costo de los vouchers REALMENTE cargados (no el total del chunk
-        # completo, que incluye los salteados). save_invoice es fail-closed: si INVOICE no
-        # coincide con esa suma → InvoiceMismatchError (no guarda).
-        expected_loaded = sum(float(r.get("product_cost") or 0) for r in loaded_recs)
-        save_invoice(page, tolerance=invoice_tolerance(len(loaded_recs)), expected_override=expected_loaded)
         log.info("    Factura guardada: %d cargados, %d salteados (%s)",
-                 len(loaded_idx), len(notfound_idx), currency)
+                 len(result.ok_indices), len(result.skipped_indices), currency)
         if tracker and filename:
-            tracker.mark_rows_ok_bulk(filename, loaded_idx, reference=ref)
-            if notfound_idx:
-                tracker.mark_rows_skipped_bulk(filename, notfound_idx)
-            log.info("  [DEBUG] Tracker: %d ok, %d skipped (ref=%s)", len(loaded_idx), len(notfound_idx), ref)
-        return (loaded_idx, [], notfound_idx, None)
+            tracker.mark_rows_ok_bulk(filename, result.ok_indices, reference=ref)
+            if result.skipped_indices:
+                tracker.mark_rows_skipped_bulk(filename, result.skipped_indices)
+            log.info("  [DEBUG] Tracker: %d ok, %d skipped (ref=%s)",
+                      len(result.ok_indices), len(result.skipped_indices), ref)
+        return (result.ok_indices, [], result.skipped_indices, None)
     except InvoiceMismatchError as e:
-        # Descuadre: el rango trajo vouchers de más/de menos. NO se guardó. Abortar y
-        # marcar failed para revisión (el reporte de descuadres los recopila del log).
+        # Descuadre: el rango trajo vouchers de más/de menos. NO se guardó. Marcar failed
+        # para revisión (el reporte de descuadres los recopila del log).
         log.error("    DESCUADRE en chunk %s ref=%s — %s — %d filas failed (NO guardado)",
                   currency, ref, e, len(indices))
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
         reason = f"Descuadre (no guardado): {e}"
         if tracker and filename:
             tracker.mark_rows_failed_bulk(filename, indices, reason)
@@ -353,19 +359,11 @@ def _cargar_chunk_factura(
         # un bug ni un cuelgue: es dato/config del servidor. Marcar failed con el motivo real
         # (reintentable: si cargan el tipo de cambio, la próxima corrida lo guarda).
         log.error("    SAVE RECHAZADO en chunk %s ref=%s — %s — %d filas failed", currency, ref, e, len(indices))
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
         reason = f"SAVE rechazado: {e}"
         if tracker and filename:
             tracker.mark_rows_failed_bulk(filename, indices, reason)
         return ([], indices, [], reason)
     except VoucherSearchTimeout:
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
         if len(chunk_records) <= piso:
             log.error("    Chunk mínimo (%d) sigue en timeout — marcando %d filas failed",
                       len(chunk_records), len(indices))
@@ -377,22 +375,18 @@ def _cargar_chunk_factura(
         log.warning("    VoucherSearchTimeout en chunk de %d (%s) — sub-dividiendo en %d + %d",
                     len(chunk_records), currency, mid, len(chunk_records) - mid)
         ok1, f1, s1, r1 = _cargar_chunk_factura(
-            page, supplier_code, currency, chunk_records[:mid], select_all, piso, tracker, filename)
+            backend, supplier_code, currency, chunk_records[:mid], select_all, piso, tracker, filename)
         ok2, f2, s2, r2 = _cargar_chunk_factura(
-            page, supplier_code, currency, chunk_records[mid:], select_all, piso, tracker, filename)
+            backend, supplier_code, currency, chunk_records[mid:], select_all, piso, tracker, filename)
         # Motivo combinado de las mitades (si ambas coinciden, ese; si difieren, "mixto").
         sub_reason = r1 if r1 == r2 else (r1 or r2)
         if r1 and r2 and r1 != r2:
             sub_reason = "VoucherSearchTimeout (subdividido, motivos mixtos)"
         return (ok1 + ok2, f1 + f2, s1 + s2, sub_reason)
     except Exception as e:
-        # Cualquier otro fallo del chunk (SAVE colgado, modal inesperado, etc.): abortar
-        # y marcar este chunk failed sin tirar abajo los demás chunks del proveedor.
+        # Cualquier otro fallo del chunk (SAVE colgado, modal inesperado, etc.): marcar este
+        # chunk failed sin tirar abajo los demás chunks del proveedor.
         log.error("    Chunk falló (%s): %s — marcando %d filas failed", currency, e, len(indices))
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
         reason = f"Chunk error: {e}"
         if tracker and filename:
             tracker.mark_rows_failed_bulk(filename, indices, reason)
@@ -672,10 +666,31 @@ def process_row(page, row: dict, row_index: int, filename: str, tracker: Process
             "status": "failed", "error": str(e), "row_index": row_index,
         })
         log.error("  Fila %d FAILED: %s — %s", row_index, voucher, e)
+        # Hard recovery: a diferencia de process_supplier_group, este except no tenía
+        # ninguna limpieza de página — confirmado en vivo (2026-11-05) que una excepción acá
+        # (ej. timeout esperando un elemento que ya no existe tras una navegación fallida)
+        # deja la página en un estado roto (a veces el Home de TourplanNX en vez de
+        # Creditors) y tumba en cascada TODAS las filas siguientes hasta que alguien corta
+        # el proceso a mano. Mismo patrón de recuperación que ya usa cheque_pipeline.py.
+        try:
+            abort_transaction(page)
+        except Exception:
+            pass
+        try:
+            exit_supplier(page)
+        except Exception:
+            pass
+        try:
+            page.goto(spa_url("creditor"))
+            page.reload(wait_until="networkidle")
+            page.wait_for_load_state("networkidle", timeout=15000)
+            ensure_logged_in(page, stats)
+        except Exception:
+            pass
 
 
 def process_supplier_group(
-    page,
+    backend,
     group: dict,
     rows: list[dict],
     filename: str,
@@ -729,7 +744,10 @@ def process_supplier_group(
 
     if group["size"] == 1:
         rec = records[0]
-        process_row(page, rows[rec["row_index"]], rec["row_index"], filename, tracker, stats,
+        # process_row sigue operando sobre `page` directo (flujo DOM liviano de 1 sola
+        # factura, distinto del masivo/lupa de abajo) — ver core/backend.py, solo
+        # PlaywrightBackend está realmente conectado a run_pipeline hoy.
+        process_row(backend.page, rows[rec["row_index"]], rec["row_index"], filename, tracker, stats,
                    stop_event=stop_event, exempt_suppliers=exempt_suppliers)
         return
 
@@ -763,26 +781,26 @@ def process_supplier_group(
     budget_deferred_idx: list[int] = []
 
     try:
-        is_deleted = open_supplier(page, supplier_code)
-        navigate_to_transactions(page)
+        is_deleted = backend.open_supplier(supplier_code)
+        backend.navigate_to_transactions()
 
         # No exigir is_deleted (ver comentario análogo en process_row): el chequeo de
         # INSERT deshabilitado ya es confiable por sí solo.
-        if insert_disabled(page):
+        if backend.insert_disabled():
             log.warning("  Proveedor %s: INSERT deshabilitado — intentando reactivar "
                         "automáticamente (%d filas)...", supplier_code, len(all_indices))
             try:
-                unflagged = reactivate_creditor(page, supplier_code)
+                unflagged = backend.reactivate_creditor(supplier_code)
             except Exception as e:
                 log.error("  Reactivación de %s falló: %s", supplier_code, e)
                 unflagged = False
 
             if unflagged:
-                navigate_to_transactions(page)
+                backend.navigate_to_transactions()
 
             if not unflagged:
                 reason = "Proveedor DELETED en TourplanNX — checkbox ya desmarcado o no se pudo guardar"
-            elif insert_disabled(page):
+            elif backend.insert_disabled():
                 reason = "Proveedor reactivado pero INSERT sigue deshabilitado tras reintento"
             else:
                 reason = None
@@ -792,7 +810,7 @@ def process_supplier_group(
                             supplier_code, reason, len(all_indices))
                 if tracker:
                     tracker.mark_rows_failed_bulk(filename, all_indices, reason)
-                exit_supplier(page)
+                backend.exit_supplier()
                 return
 
             log.info("  Proveedor %s reactivado automáticamente — continuando carga (%d filas)",
@@ -803,13 +821,13 @@ def process_supplier_group(
         # Leer referencias INV* ya existentes en TourplanNX para este proveedor.
         # Se corre para TODOS los proveedores (masivos y no-masivos) para prevenir el
         # error 1038 "Reference Exists" que deja el pipeline colgado sin manejar.
-        existing_refs = _read_existing_references(page, supplier_code)
+        existing_refs = backend.existing_references(supplier_code)
 
         for currency, total in group["total_by_currency"].items():
             # Chequear stop antes de abrir INSERT (no hay modal abierto)
             if stop_event and stop_event.is_set():
                 try:
-                    exit_supplier(page)
+                    backend.exit_supplier()
                 except Exception:
                     pass
                 raise PipelineStopped()
@@ -876,7 +894,7 @@ def process_supplier_group(
                     log.info("    Factura %d/%d: %d vouchers (rango %s-%s)",
                              ci, len(chunks), len(chunk["records"]), chunk["vfrom"], chunk["vto"])
                     ok_idx, failed_idx, skipped_idx, fail_reason = _cargar_chunk_factura(
-                        page, supplier_code, currency, chunk["records"], select_all=True,
+                        backend, supplier_code, currency, chunk["records"], select_all=True,
                         tracker=tracker, filename=filename)
                     chunks_this_supplier += 1
                     for idx in ok_idx:
@@ -909,174 +927,17 @@ def process_supplier_group(
                     ok_idx_currency = [r["row_index"] for r in records_for_currency
                                        if per_row_status.get(r["row_index"]) == "ok"]
                     if ok_idx_currency:
-                        summary = read_invoice_summary_by_currency(page, supplier_code)
+                        summary = backend.read_invoice_summary_by_currency(supplier_code)
                         if currency in summary:
-                            emit_cheque_for_currency(
-                                page, tracker, supplier_code, currency,
+                            _emit_cheque_via_backend(
+                                backend, tracker, supplier_code, currency,
                                 row_index=min(ok_idx_currency),
                                 due=summary[currency]["date"], total=summary[currency]["total"],
                                 search_until_date=summary[currency].get("search_until"),
                             )
                 continue
 
-            # ── Modo chico (original, una sola factura, matching contra el Excel) ──
-            vouchers_for_currency = [rec["voucher"] for rec in records_for_currency]
-            reference = f"INV{records_for_currency[0]['row_index']}{supplier_code}"
-            log.info("    Moneda %s: total=%.2f, ref=%s, %d vouchers",
-                     currency, total, reference, len(records_for_currency))
-
-            # Evitar duplicar si la factura ya existe en TourplanNX
-            if reference in existing_refs:
-                loaded_vouchers = existing_refs[reference]
-                log.info("    Moneda %s ref=%s ya existe en TourplanNX (%d vouchers en API) — saltando",
-                         currency, reference, len(loaded_vouchers))
-                ok_idx, skip_idx = _classify_by_loaded(records_for_currency, loaded_vouchers)
-                for idx in ok_idx:
-                    per_row_status[idx] = "ok"
-                    stats.add_voucher_result({
-                        "filename": filename, "supplier_code": supplier_code,
-                        "voucher": "", "currency": currency,
-                        "status": "ok", "error": None, "row_index": idx,
-                    })
-                for idx in skip_idx:
-                    per_row_status[idx] = "skipped"
-                    stats.add_voucher_result({
-                        "filename": filename, "supplier_code": supplier_code,
-                        "voucher": "", "currency": currency,
-                        "status": "skipped", "error": "No cargado en corrida anterior",
-                        "row_index": idx,
-                    })
-                if tracker and filename:
-                    tracker.mark_rows_ok_bulk(filename, ok_idx, reference=reference)
-                    tracker.mark_rows_skipped_bulk(filename, skip_idx)
-                continue
-
-            stats.set_activity(currency=currency, voucher_total=len(records_for_currency), voucher_idx=0)
-
-            page.locator("#creditorview").get_by_role("button", name="INSERT").click()
-            create_bulk_transaction(page, total, currency, reference)
-            try:
-                confirm_bulk_transaction(page)
-            except ReferenceExistsError:
-                # TourplanNX rechazó: la referencia ya existe pero no estaba en la API
-                # (raro, pero puede pasar si la API tardó o la referencia es de otra corrida).
-                log.info("    1038 Reference Exists para %s/%s — marcando ok y saltando",
-                         supplier_code, currency)
-                try:
-                    abort_transaction(page)
-                except Exception:
-                    pass
-                indices = [r["row_index"] for r in records_for_currency]
-                for idx in indices:
-                    per_row_status[idx] = "ok"
-                    stats.add_voucher_result({
-                        "filename": filename, "supplier_code": supplier_code,
-                        "voucher": "", "currency": currency,
-                        "status": "ok", "error": None, "row_index": idx,
-                    })
-                if tracker and filename:
-                    tracker.mark_rows_ok_bulk(filename, indices, reference=reference)
-                continue
-
-            # Calcular rango VOUCHER FROM/TO para acotar la búsqueda en el servidor
-            try:
-                nums = [int(v.replace(",", "")) for v in vouchers_for_currency
-                        if str(v).replace(",", "").isdigit()]
-                vfrom = str(min(nums)) if nums else None
-                vto = str(max(nums)) if nums else None
-            except Exception:
-                vfrom = vto = None
-
-            # Carga masiva vía modal "Select Vouchers" (lupa)
-            try:
-                result = add_vouchers_via_search(page, vouchers_for_currency, vfrom, vto)
-            except VoucherSearchTimeout:
-                log.warning("    VoucherSearchTimeout %s/%s → oversized", supplier_code, currency)
-                try:
-                    abort_transaction(page)
-                except Exception:
-                    pass
-                if oversized_report is not None:
-                    oversized_report.append({
-                        "filename": filename,
-                        "supplier_code": supplier_code,
-                        "supplier_name": group.get("supplier_name", ""),
-                        "voucher_count": group["size"],
-                        "currencies": ", ".join(group["total_by_currency"].keys()),
-                        "totals": "; ".join(f"{c}={t:.2f}" for c, t in group["total_by_currency"].items()),
-                    })
-                group_ok = False
-                group_timeout = True
-                group_error = f"VoucherSearchTimeout ({currency})"
-                break
-
-            # Clasificar filas: not_found → skipped ya; el resto queda como CANDIDATA a ok,
-            # pero NO se marca ok hasta confirmar el SAVE (fail-closed: si el invoice no
-            # cuadra no se guarda y esas filas deben quedar failed, no ok).
-            not_found_set = {str(v).replace(",", "") for v in result["not_found"]}
-            ok_candidates: list[dict] = []
-            for rec in records_for_currency:
-                norm = str(rec["voucher"]).replace(",", "")
-                if norm in not_found_set:
-                    entry = {
-                        "filename": filename,
-                        "supplier_code": supplier_code,
-                        "supplier_name": group.get("supplier_name", ""),
-                        "currency": currency,
-                        "voucher": rec["voucher"],
-                        "account": "no_encontrado",
-                        "reason": "Voucher no encontrado en TourplanNX (lupa)",
-                        "row_index": rec["row_index"],
-                    }
-                    if skipped_report is not None:
-                        skipped_report.append(entry)
-                    stats.add_skipped(entry)
-                    stats.add_voucher_result({
-                        "filename": filename, "supplier_code": supplier_code,
-                        "voucher": rec["voucher"], "currency": currency,
-                        "status": "skipped", "error": entry["reason"], "row_index": rec["row_index"],
-                    })
-                    per_row_status[rec["row_index"]] = "skipped"
-                else:
-                    ok_candidates.append(rec)
-
-            loaded_count = len(result["loaded"])
-
-            if loaded_count == 0:
-                log.warning("    Ningún voucher cargado para %s/%s — abortando", supplier_code, currency)
-                abort_transaction(page)
-                group_ok = False
-                group_error = f"Ningún voucher encontrado en lupa ({currency})"
-            else:
-                if result["not_found"]:
-                    log.warning("    %d/%d vouchers no encontrados en lupa: %s",
-                                len(result["not_found"]), len(vouchers_for_currency), result["not_found"])
-
-                totals = read_invoice_totals(page)
-                remainder = abs(totals.get("remainder", 9999))
-                tol = invoice_tolerance(len(ok_candidates))
-
-                if remainder <= tol:
-                    log.info("    Totales cuadran: %s %s — REMAINDER=%.2f (tol=%.2f)",
-                             supplier_code, currency, remainder, tol)
-                else:
-                    log.warning("    REMAINDER=%.4f para %s %s (tol=%.2f) — NO se guarda (fail-closed)",
-                                totals.get("remainder", "?"), supplier_code, currency, tol)
-
-                # Fail-closed: si el total no cuadra, save_invoice lanza InvoiceMismatchError
-                # y NO guarda; lo captura el handler general del proveedor (marca failed).
-                save_invoice(page, tolerance=tol)
-
-                # SAVE confirmado: recién ahora marcar las filas cargadas como ok.
-                for rec in ok_candidates:
-                    stats.add_voucher_result({
-                        "filename": filename, "supplier_code": supplier_code,
-                        "voucher": rec["voucher"], "currency": currency,
-                        "status": "ok", "error": None, "row_index": rec["row_index"],
-                    })
-                    per_row_status[rec["row_index"]] = "ok"
-
-        exit_supplier(page)
+        backend.exit_supplier()
 
     except PipelineStopped:
         raise
@@ -1096,23 +957,10 @@ def process_supplier_group(
         log.error("  Proveedor %s FAILED: %s", supplier_code, e)
         group_ok = False
         group_error = str(e)
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
-        try:
-            exit_supplier(page)
-        except Exception:
-            pass
-        # Hard recovery: reload completo para limpiar estado de Angular (un goto por
-        # hash no reinicia la SPA), luego verificar sesión.
-        try:
-            page.goto(spa_url("creditor"))
-            page.reload(wait_until="networkidle")
-            page.wait_for_load_state("networkidle", timeout=15000)
-            ensure_logged_in(page, stats)
-        except Exception:
-            pass
+        # Hard recovery: deja el backend en un estado limpio (abort + exit + reload SPA +
+        # chequeo de sesión para PlaywrightBackend; no-op para ApiBackend) — ver
+        # core/backend.py.
+        backend.recover(stats)
 
     if group_timeout:
         # Caso chico que dio timeout total en el SEARCH (se trata como oversized).
@@ -1163,6 +1011,11 @@ def run_pipeline(
     max_vouchers: int | None = None,
     only_file: str | None = None,
 ):
+    # Backend único construido acá: hoy siempre PlaywrightBackend (envuelve `page`) — ver
+    # core/backend.py. EXECUTION_BACKEND/allowlists (para habilitar ApiBackend) todavía no
+    # se leen de config/settings.py, queda fuera de alcance de esta integración.
+    backend = PlaywrightBackend(page)
+
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
     skipped_report: list[dict] = []
@@ -1351,7 +1204,7 @@ def run_pipeline(
             step = stats.add_step(label)
             stats.mark_running(step)
             try:
-                process_supplier_group(page, group, rows, filename, tracker, stats, skipped_report,
+                process_supplier_group(backend, group, rows, filename, tracker, stats, skipped_report,
                                        stop_event=stop_event, max_vouchers=effective_max,
                                        oversized_report=oversized_report,
                                        exempt_suppliers=exempt_suppliers)

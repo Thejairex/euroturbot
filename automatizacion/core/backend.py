@@ -38,7 +38,6 @@ from typing import Protocol
 
 from checks.cheque_creator import create_cheque as _pw_create_cheque
 from checks.cheque_creator import read_invoice_summary_by_currency as _pw_read_invoice_summary
-from core.pipeline import _read_existing_references, _voucher_int
 from modules.creditor_search import insert_disabled as _pw_insert_disabled
 from modules.creditor_search import open_supplier as _pw_open_supplier
 from modules.creditor_search import reactivate_creditor as _pw_reactivate_creditor
@@ -112,6 +111,12 @@ class ExecutionBackend(Protocol):
         """Devuelve la cantidad de invoices aplicados (0 si no había nada pendiente)."""
         ...
 
+    def recover(self, stats=None) -> None:
+        """Hard recovery tras una excepción no controlada a mitad de un proveedor/chunk:
+        deja el backend en un estado limpio para seguir con el próximo proveedor. No-op
+        para ApiBackend (no hay navegación/sesión de página que limpiar)."""
+        ...
+
 
 class PlaywrightBackend:
     """Envuelve, sin modificarlas, las funciones ya existentes de modules.*/checks.*
@@ -136,11 +141,14 @@ class PlaywrightBackend:
         _pw_exit_supplier(self.page)
 
     def existing_references(self, supplier_code: str) -> dict[str, set[str]]:
+        from core.pipeline import _read_existing_references
         return _read_existing_references(self.page, supplier_code)
 
     def create_invoice_chunk(
         self, supplier_code: str, currency: str, chunk_records: list[dict], reference: str
     ) -> ChunkResult:
+        from core.pipeline import _voucher_int
+
         page = self.page
         vouchers_list = [r["voucher"] for r in chunk_records]
         nums = [_voucher_int(r["voucher"]) for r in chunk_records if _voucher_int(r["voucher"])]
@@ -196,6 +204,27 @@ class PlaywrightBackend:
             payment_type, search_until_date,
         )
 
+    def recover(self, stats=None) -> None:
+        from config.urls import spa_url
+        from modules.login import ensure_logged_in
+
+        page = self.page
+        try:
+            abort_transaction(page)
+        except Exception:
+            pass
+        try:
+            _pw_exit_supplier(page)
+        except Exception:
+            pass
+        try:
+            page.goto(spa_url("creditor"))
+            page.reload(wait_until="networkidle")
+            page.wait_for_load_state("networkidle", timeout=15000)
+            ensure_logged_in(page, stats)
+        except Exception:
+            pass
+
 
 class ApiBackend:
     """Envuelve api_client/ (ver DECISIONS.md/TASKS.md T018). Sin estado de navegación
@@ -237,6 +266,7 @@ class ApiBackend:
     ) -> ChunkResult:
         from api_client import invoices, vouchers
         from api_client.exceptions import InvoiceReferenceExistsError
+        from core.pipeline import _voucher_int
 
         all_indices = [r["row_index"] for r in chunk_records]
         nums = [_voucher_int(r["voucher"]) for r in chunk_records if _voucher_int(r["voucher"])]
@@ -309,6 +339,9 @@ class ApiBackend:
         from api_client import cheques
         return cheques.create_cheque(
             self.session, supplier_code, currency, reference, cheque_total, due_date, payment_type)
+
+    def recover(self, stats=None) -> None:
+        pass
 
 
 def get_backend(mode: str, *, page=None, session=None) -> ExecutionBackend:
