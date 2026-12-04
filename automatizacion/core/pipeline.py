@@ -8,9 +8,12 @@ from threading import Event
 import pandas as pd
 
 from config.settings import (
+    API_BACKEND_SUPPLIER_ALLOWLIST,
+    API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST,
     BASE_DIR,
     CHEQUE_PAYMENT_TYPE,
     CHEQUE_REFERENCE_PREFIX,
+    EXECUTION_BACKEND,
     MAX_VOUCHERS_PER_SUPPLIER,
     MAX_VOUCHERS_DEFER_THRESHOLD,
     MAX_CHUNKS_PER_SUPPLIER_PER_RUN,
@@ -25,7 +28,7 @@ from config.settings import (
 from config.urls import spa_url
 from checks.cheque_creator import read_invoice_summary_by_currency
 from checks.cheque_pipeline import emit_cheque_for_currency, load_exempt_suppliers
-from core.backend import PlaywrightBackend
+from core.backend import get_backend
 from core.exceptions import SupplierNotFoundError
 from core.grouping import group_rows_by_supplier, write_skipped_report, write_oversized_report
 from data.tracker import ProcessTracker
@@ -1010,11 +1013,30 @@ def run_pipeline(
     limit: int | None = None,
     max_vouchers: int | None = None,
     only_file: str | None = None,
+    execution_backend: str | None = None,
 ):
-    # Backend único construido acá: hoy siempre PlaywrightBackend (envuelve `page`) — ver
-    # core/backend.py. EXECUTION_BACKEND/allowlists (para habilitar ApiBackend) todavía no
-    # se leen de config/settings.py, queda fuera de alcance de esta integración.
-    backend = PlaywrightBackend(page)
+    # Backend único construido acá, según execution_backend (override de main.py
+    # --execution-backend) o si no se pasó, EXECUTION_BACKEND de config/settings.py.
+    # Default "playwright": comportamiento idéntico a antes de esta integración. "api":
+    # construye un HybridBackend (ver core/backend.py) — Playwright sigue manejando TODA
+    # la sesión/DOM y el camino de 1 solo voucher; solo las operaciones de invoice/cheque
+    # de los proveedores en los allowlists pasan por api_client/.
+    effective_backend = execution_backend or EXECUTION_BACKEND
+    if effective_backend == "api":
+        from api_client.auth import ApiSession
+
+        session = ApiSession()
+        session.ensure_logged_in()
+        backend = get_backend(
+            "api", page=page, session=session,
+            invoice_allowlist=API_BACKEND_SUPPLIER_ALLOWLIST,
+            cheque_allowlist=API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST,
+        )
+        log.info("EXECUTION_BACKEND=api — HybridBackend activo (invoice allowlist: %d proveedor(es), "
+                 "cheque allowlist: %d proveedor(es))",
+                 len(API_BACKEND_SUPPLIER_ALLOWLIST), len(API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST))
+    else:
+        backend = get_backend("playwright", page=page)
 
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)

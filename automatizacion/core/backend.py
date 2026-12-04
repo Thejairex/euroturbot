@@ -4,12 +4,21 @@ interfaz común chica, siguiendo el diseño del plan de migración
 (C:\\Users\\User\\.claude\\plans\\familiarizate-con-el-proyecto-typed-reddy.md, sección
 "Diseño: estructura de módulos nuevos").
 
-Este módulo es SOLO el adaptador — todavía NO está conectado a core/pipeline.py ni a
-checks/cheque_pipeline.py (que siguen recibiendo `page` directamente, sin cambios). Esa
-integración (reemplazar el parámetro `page` por `backend` en process_row/
-process_supplier_group/_cargar_chunk_factura/emit_cheque_for_currency) es el próximo paso,
-deliberadamente no incluido acá para no tocar código de producción en el mismo cambio que
-introduce la pieza nueva.
+Conectado a core/pipeline.py (process_supplier_group/_cargar_chunk_factura, vía
+run_pipeline) — ver DECISIONS.md, sesión 2026-12-04. checks/cheque_pipeline.py y
+process_row (camino de 1 solo voucher) siguen recibiendo `page` directamente, sin
+cambios, a propósito (ver HybridBackend más abajo).
+
+HybridBackend: implementa ExecutionBackend combinando PlaywrightBackend (siempre, para
+sesión/DOM: open_supplier/navigate_to_transactions/insert_disabled/reactivate_creditor/
+exit_supplier/recover/.page) y ApiBackend (opcional, solo para
+create_invoice_chunk/existing_references de los proveedores en
+config.settings.API_BACKEND_SUPPLIER_ALLOWLIST, y create_cheque/
+read_invoice_summary_by_currency de los proveedores en
+API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST). Es lo que construye run_pipeline() cuando
+EXECUTION_BACKEND=api — con EXECUTION_BACKEND=playwright (default) sigue
+construyéndose un PlaywrightBackend liso, comportamiento idéntico a antes de esta
+integración.
 
 Diseño de create_invoice_chunk(): replica el "camino feliz" (un solo intento, sin
 subdivisión ni tracker) de core/pipeline.py:_cargar_chunk_factura — la subdivisión por
@@ -344,17 +353,102 @@ class ApiBackend:
         pass
 
 
-def get_backend(mode: str, *, page=None, session=None) -> ExecutionBackend:
-    """Factory mínima: el caller ya tiene construido el recurso correspondiente
-    (page de Playwright o ApiSession). No lee config/settings.py todavía — eso
-    (EXECUTION_BACKEND, allowlists por proveedor) es parte de la integración con
-    core/pipeline.py, no de este adaptador en sí."""
+class HybridBackend:
+    """Playwright para TODO lo de sesión/DOM (open_supplier/navigate_to_transactions/
+    insert_disabled/reactivate_creditor/exit_supplier/recover/.page — process_row, el
+    camino de 1 solo voucher, solo sabe hablar con `.page`) + ApiBackend SOLO para
+    create_invoice_chunk/existing_references de los proveedores en `invoice_allowlist`,
+    y SOLO para create_cheque/read_invoice_summary_by_currency de los proveedores en
+    `cheque_allowlist` (gate separado y más angosto a propósito — ver T015 en
+    TASKS.md: cheques descuadrados es el incidente más caro del proyecto).
+
+    Un proveedor fuera de ambos allowlists se comporta IDÉNTICO a PlaywrightBackend
+    liso. Riesgo #1 (branch de cuenta contable) sigue sin resolución automática
+    general (ver DECISIONS.md) — agregar un proveedor a invoice_allowlist sin haber
+    confirmado antes que su branch resuelve limpio hará que ese proveedor falle con
+    InvalidAccountError en vez de cargarse."""
+
+    def __init__(self, playwright_backend: "PlaywrightBackend", api_backend: "ApiBackend",
+                 invoice_allowlist: set[str] | None = None,
+                 cheque_allowlist: set[str] | None = None):
+        self.pw = playwright_backend
+        self.api = api_backend
+        self.invoice_allowlist = invoice_allowlist or set()
+        self.cheque_allowlist = cheque_allowlist or set()
+
+    @property
+    def page(self):
+        return self.pw.page
+
+    def _uses_api_for_invoice(self, supplier_code: str) -> bool:
+        return supplier_code.strip().upper() in self.invoice_allowlist
+
+    def _uses_api_for_cheque(self, supplier_code: str) -> bool:
+        return supplier_code.strip().upper() in self.cheque_allowlist
+
+    def open_supplier(self, code: str) -> bool:
+        return self.pw.open_supplier(code)
+
+    def insert_disabled(self) -> bool:
+        return self.pw.insert_disabled()
+
+    def reactivate_creditor(self, code: str) -> bool:
+        return self.pw.reactivate_creditor(code)
+
+    def navigate_to_transactions(self) -> None:
+        self.pw.navigate_to_transactions()
+
+    def exit_supplier(self) -> None:
+        self.pw.exit_supplier()
+
+    def recover(self, stats=None) -> None:
+        self.pw.recover(stats)
+
+    def existing_references(self, supplier_code: str) -> dict[str, set[str]]:
+        if self._uses_api_for_invoice(supplier_code):
+            return self.api.existing_references(supplier_code)
+        return self.pw.existing_references(supplier_code)
+
+    def create_invoice_chunk(
+        self, supplier_code: str, currency: str, chunk_records: list[dict], reference: str
+    ) -> ChunkResult:
+        if self._uses_api_for_invoice(supplier_code):
+            return self.api.create_invoice_chunk(supplier_code, currency, chunk_records, reference)
+        return self.pw.create_invoice_chunk(supplier_code, currency, chunk_records, reference)
+
+    def read_invoice_summary_by_currency(self, supplier_code: str) -> dict:
+        if self._uses_api_for_cheque(supplier_code):
+            return self.api.read_invoice_summary_by_currency(supplier_code)
+        return self.pw.read_invoice_summary_by_currency(supplier_code)
+
+    def create_cheque(
+        self, supplier_code: str, currency: str, reference: str, cheque_total: float,
+        due_date: str, payment_type: str, search_until_date: str | None = None,
+    ) -> int:
+        if self._uses_api_for_cheque(supplier_code):
+            return self.api.create_cheque(supplier_code, currency, reference, cheque_total,
+                                          due_date, payment_type, search_until_date)
+        return self.pw.create_cheque(supplier_code, currency, reference, cheque_total,
+                                     due_date, payment_type, search_until_date)
+
+
+def get_backend(mode: str, *, page=None, session=None,
+                invoice_allowlist: set[str] | None = None,
+                cheque_allowlist: set[str] | None = None) -> ExecutionBackend:
+    """Factory: el caller ya tiene construido el recurso correspondiente (page de
+    Playwright y/o ApiSession). Lee lo mínimo de config/settings.py indirectamente —
+    las allowlists las recibe el caller como parámetro, no las importa acá, para no
+    atar este módulo a nombres concretos de config.settings (run_pipeline en
+    core/pipeline.py es quien los lee)."""
     if mode == "playwright":
         if page is None:
             raise ValueError("PlaywrightBackend requiere 'page'")
         return PlaywrightBackend(page)
     if mode == "api":
+        if page is None:
+            raise ValueError("HybridBackend requiere 'page' (Playwright sigue manejando sesión/DOM)")
         if session is None:
-            raise ValueError("ApiBackend requiere 'session'")
-        return ApiBackend(session)
+            raise ValueError("HybridBackend requiere 'session' (ApiSession)")
+        return HybridBackend(PlaywrightBackend(page), ApiBackend(session),
+                             invoice_allowlist=invoice_allowlist, cheque_allowlist=cheque_allowlist)
     raise ValueError(f"EXECUTION_BACKEND desconocido: {mode!r}")

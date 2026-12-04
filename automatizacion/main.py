@@ -103,6 +103,7 @@ def run_automation(
     limit: int | None = None,
     max_vouchers: int | None = None,
     only_file: str | None = None,
+    execution_backend: str | None = None,
     _browser: BrowserManager | None = None,
     _stop_event: Event | None = None,
 ):
@@ -137,7 +138,7 @@ def run_automation(
             browser.save_session(store)
             log.info("Sesión guardada en disco.")
 
-        run_pipeline(page, stats, tracker, stop_event=stop_event, test_config=test_config, no_tracker=no_tracker, limit=limit, max_vouchers=max_vouchers, only_file=only_file)
+        run_pipeline(page, stats, tracker, stop_event=stop_event, test_config=test_config, no_tracker=no_tracker, limit=limit, max_vouchers=max_vouchers, only_file=only_file, execution_backend=execution_backend)
 
         log.info("Automatización completada. Progreso: %s%%", stats.progress)
 
@@ -524,6 +525,10 @@ def parse_args():
     parser.add_argument("--suppliers", type=str, help="Procesar solo estos proveedores (Supplier_Code separados por coma)")
     parser.add_argument("--limit", type=int, default=None, help="Procesar como máximo N proveedores pendientes por corrida (modo lote)")
     parser.add_argument("--max-vouchers", type=int, default=None, help="Saltar proveedores con más de N vouchers (default: settings; <=0 sin límite)")
+    parser.add_argument("--execution-backend", type=str, choices=["playwright", "api"], default=None,
+                        help="Override de EXECUTION_BACKEND (config/settings.py) para esta corrida. "
+                             "'api' habilita el HybridBackend (ver core/backend.py) acotado por los "
+                             "allowlists de config/settings.py — default: lo que diga .env/settings.py")
     return parser.parse_args()
 
 
@@ -608,7 +613,7 @@ def main():
     # RunManager singleton, que solo se activa vía el monitor web).
     log.addHandler(StatsEventHandler(lambda: stats))
     only_file = args.file if args.test else None
-    run_automation(stats, headless=headless, test_config=test_config, no_tracker=args.no_tracker, use_session=use_session, limit=args.limit, max_vouchers=args.max_vouchers, only_file=only_file)
+    run_automation(stats, headless=headless, test_config=test_config, no_tracker=args.no_tracker, use_session=use_session, limit=args.limit, max_vouchers=args.max_vouchers, only_file=only_file, execution_backend=args.execution_backend)
 
     sys.exit(1 if stats.error else 0)
 

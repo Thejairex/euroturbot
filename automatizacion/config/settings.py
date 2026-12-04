@@ -142,3 +142,37 @@ MONITOR_ADMIN_KEY = os.getenv("MONITOR_ADMIN_KEY", "")
 MONITOR_CORS_ORIGINS = [
     o.strip() for o in os.getenv("MONITOR_CORS_ORIGINS", "").split(",") if o.strip()
 ]
+
+# ── Backend de ejecución (api_client/ vs Playwright/DOM) ────────────────────────
+# Ver DECISIONS.md/TASKS.md T018 y el plan de migración
+# (C:\Users\User\.claude\plans\familiarizate-con-el-proyecto-typed-reddy.md).
+#
+# EXECUTION_BACKEND=playwright (default): comportamiento IDÉNTICO a antes de esta
+#   integración — run_pipeline() usa solo PlaywrightBackend, las allowlists de abajo
+#   no se leen para nada.
+# EXECUTION_BACKEND=api: habilita un HybridBackend (ver core/backend.py) que sigue
+#   usando Playwright para TODO lo de sesión/DOM (open_supplier, navigate_to_transactions,
+#   insert_disabled, reactivate_creditor, exit_supplier, recover) y para el camino de 1
+#   solo voucher (process_row, que no tiene equivalente ApiBackend todavía) — SOLO
+#   create_invoice_chunk/existing_references pasan a ApiBackend, y SOLO para los
+#   proveedores en API_BACKEND_SUPPLIER_ALLOWLIST (canary). Cheques quedan en
+#   Playwright para todos salvo que el proveedor esté en
+#   API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST (gate separado y más angosto, a propósito:
+#   ver T015 en TASKS.md — cheques descuadrados es el incidente más caro del proyecto).
+#
+# Riesgo #1 (branch de cuenta contable) SIGUE sin una regla determinística general para
+# ~16% de los proveedores (ver DECISIONS.md) — cualquier proveedor en el allowlist de
+# invoices puede fallar con InvalidAccountError sin intervención manual. No agregar
+# proveedores al allowlist sin haber confirmado antes que su branch resuelve limpio.
+EXECUTION_BACKEND = os.getenv("EXECUTION_BACKEND", "playwright")  # "playwright" | "api"
+
+API_BACKEND_SUPPLIER_ALLOWLIST = {
+    s.strip().upper()
+    for s in os.getenv("API_BACKEND_SUPPLIER_ALLOWLIST", "").split(",")
+    if s.strip()
+}
+API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST = {
+    s.strip().upper()
+    for s in os.getenv("API_CHEQUE_BACKEND_SUPPLIER_ALLOWLIST", "").split(",")
+    if s.strip()
+}
