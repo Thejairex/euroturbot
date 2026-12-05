@@ -23,6 +23,13 @@ from .auth import ApiSession
 
 PLACEHOLDER_ACCOUNT = "999999"
 
+# Branch/Department por defecto que GetCreditorVoucherDetails devuelve para una
+# porcion grande de vouchers reales (confirmado en vivo, 2026-12-04) es invalido
+# ("ER" no esta registrado para ninguna cuenta probada). resolve_branch_from_history()
+# es la unica red de reintento: usa el historial del PROPIO proveedor (GetSuppliers
+# Balances) en vez de inventar una regla global — ver DECISIONS.md "Riesgo #1,
+# heuristica de branch por historial".
+
 
 def find_branches(session: ApiSession, account: str) -> list[dict]:
     """Devuelve [{"Branch", "Department", "Account"}, ...] — todas las
@@ -49,3 +56,38 @@ def is_valid(session: ApiSession, branch: str, department: str, account: str) ->
         b.get("Branch") == branch and b.get("Department") == department
         for b in branches
     )
+
+
+def resolve_branch_from_history(
+    session: ApiSession, supplier_code: str, department: str, account: str
+) -> str | None:
+    """Alternativa cuando el branch que trae GetCreditorVoucherDetails no es
+    válido (ver is_valid()): busca en GetSuppliers().Balances del proveedor
+    todos los Branch distintos con los que tiene historial de facturas. Si hay
+    EXACTAMENTE uno y es una combinación (branch, department) real para
+    `account`, lo devuelve — es evidencia específica de ESE proveedor, no una
+    regla general. Si hay cero (proveedor sin historial) o más de uno (branch
+    ambiguo), devuelve None — fail-closed, nunca inventa un branch sin señal.
+
+    Validado en vivo (2026-12-04) sobre 120 proveedores reales de producción:
+    49/120 (41%) tenían exactamente un branch distinto en su historial, y en
+    los 49 casos esa combinación resultó válida para la cuenta 511201 (0 falsos
+    positivos) — pero es evidencia histórica de una muestra, no una garantía
+    matemática; por eso sigue habiendo un InvalidAccountError real para el
+    resto (ambiguos o sin historial)."""
+    from . import suppliers
+
+    try:
+        supplier = suppliers.get_supplier(session, supplier_code)
+    except Exception:
+        return None
+    balances = supplier.get("Balances") or []
+    branches = {
+        b["Key"]["Branch"] for b in balances
+        if b.get("Key", {}).get("Branch")
+    }
+    if len(branches) != 1:
+        return None
+    branch = next(iter(branches))
+    valid_combos = {(b["Branch"], b["Department"]) for b in find_branches(session, account)}
+    return branch if (branch, department) in valid_combos else None

@@ -15,6 +15,11 @@ ADVERTENCIAS confirmadas en vivo (2026-12-03, ver DECISIONS.md "Fase 0..."):
    request del lado servidor, igual que el VoucherSearchTimeout ya conocido
    del DOM. El caller DEBE seguir usando chunk_records_for_invoice (rangos
    angostos alrededor de vouchers reales) — este wrapper no lo resuelve.
+   Confirmado en vivo (2026-12-04, proveedor 1KIN07): incluso un rango mucho
+   más angosto (~34.000, dentro de VOUCHER_MAX_GAP) puede escanear 24k+
+   vouchers de TODOS los proveedores y tardar >30s — no es un cuelgue, es
+   una respuesta lenta pero real. Por eso REQUEST_TIMEOUT acá es mayor al
+   default de TourplanNXSession.
 3. No se confirmó si `InvoiceCurrency` filtra server-side (en la muestra
    amplia aparecieron registros con CostCurrency distinto al pedido). Por
    eso get_voucher_details() también filtra client-side por CostCurrency
@@ -23,6 +28,11 @@ ADVERTENCIAS confirmadas en vivo (2026-12-03, ver DECISIONS.md "Fase 0..."):
 import datetime
 
 from .auth import ApiSession
+
+# Más alto que el DEFAULT_TIMEOUT genérico (30s) de TourplanNXSession — ver
+# advertencia 2 arriba. Margen sobre los ~33.5s observados en vivo para el caso
+# más lento confirmado hasta ahora (1KIN07, rango de 34k, 24k+ vouchers).
+REQUEST_TIMEOUT = 60
 
 
 def get_voucher_details(
@@ -61,7 +71,7 @@ def get_voucher_details(
             },
             "IncludeAll": True,
         }
-    })
+    }, timeout=REQUEST_TIMEOUT)
     details = body.get("VoucherDetails") or []
     filtered = [v for v in details if v.get("SupplierCode") == supplier_code]
     if currency:

@@ -21,6 +21,7 @@ import time
 from config.settings import ENV
 from utils.logger import log
 
+from .exceptions import ApiHttpError
 from .exceptions import MaxSessionsExceededError
 from .exceptions import LoginError
 from .http import TourplanNXSession
@@ -113,8 +114,33 @@ class ApiSession:
             return
         self.login()
 
-    def post(self, service_path: str, payload: dict) -> dict:
+    def post(self, service_path: str, payload: dict, timeout: int | None = None) -> dict:
         """POST a un servicio bajo tourplanservices/Services/ (ej.
-        'Supplier.svc/json/GetSuppliers'), asegurando sesión antes de llamar."""
+        'Supplier.svc/json/GetSuppliers'), asegurando sesión antes de llamar.
+
+        `timeout` es opcional: si no se pasa, usa el default de TourplanNXSession
+        (ver http.py). Algunos endpoints de solo lectura son genuinamente lentos
+        para ciertos proveedores (ver vouchers.py: GetCreditorVoucherDetails no
+        filtra por proveedor del lado servidor, así que un rango ancho escanea
+        TODOS los vouchers de ese rango en TourplanNX) — el caller puede pedir un
+        timeout mayor en vez de que ApiSession imponga uno fijo para todo.
+
+        Confirmado en vivo (2026-12-04): el servidor puede rechazar un token con
+        401 "Token Invalid" aunque su `exp` local todavía no haya vencido —
+        probablemente evicted por el tope de sesiones concurrentes (ver
+        MaxSessionsExceededError). `is_expired()` no detecta esto porque solo mira
+        el JWT local. Ante un 401, se relogea una vez (fresco, sin OldLoginId) y
+        se reintenta — si el reintento también falla, se deja propagar (fail-closed,
+        no se asume éxito ni se reintenta en loop)."""
         self.ensure_logged_in()
-        return self.http.post(f"tourplanservices/Services/{service_path}", payload)
+        full_path = f"tourplanservices/Services/{service_path}"
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        try:
+            return self.http.post(full_path, payload, **kwargs)
+        except ApiHttpError as e:
+            if e.status != 401:
+                raise
+            log.warning("  [api_client] Token rechazado por el servidor (401) pese a no estar "
+                        "expirado localmente — relogueando y reintentando una vez.")
+            self.login()
+            return self.http.post(full_path, payload, **kwargs)

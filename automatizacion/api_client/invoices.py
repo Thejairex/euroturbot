@@ -41,6 +41,7 @@ import datetime
 from . import gl_accounts
 from .auth import ApiSession
 from .exceptions import ApiUnmappedResponseError, InvalidAccountError, InvoiceReferenceExistsError
+from utils.logger import log
 
 MAX_REFERENCE_LENGTH = 20
 
@@ -106,22 +107,53 @@ def build_invoice_payload(
 
 def validate_accounts(session: ApiSession, vouchers_chunk: list[dict]) -> None:
     """Valida el DefaultDebitAccount de CADA voucher del chunk contra
-    FindGeneralLedgerAccounts antes de construir el payload. Es la ÚNICA red
-    de seguridad real para una cuenta inválida — ver docstring del módulo.
+    FindGeneralLedgerAccounts antes de construir el payload. Es la red de
+    seguridad real para una cuenta inválida — ver docstring del módulo.
+
+    Si el branch que trae el voucher es inválido, intenta UNA alternativa antes
+    de rendirse: gl_accounts.resolve_branch_from_history() mira el historial
+    propio del proveedor (GetSuppliers().Balances) y, si encuentra un único
+    branch histórico y es válido para esa cuenta, lo adopta (mutando
+    acct["Branch"] in-place, ANTES de que build_line() arme el payload) — ver
+    DECISIONS.md "Riesgo #1, heurística de branch por historial" para la
+    validación en vivo (120 proveedores, 49 con señal limpia, 0 falsos
+    positivos). Si no hay señal limpia (sin historial o branch ambiguo), sigue
+    fail-closed como antes.
 
     Raises:
-        InvalidAccountError: algún voucher trae una cuenta no registrada.
+        InvalidAccountError: el branch original es inválido y no hay una
+            alternativa histórica limpia para resolverlo.
     """
+    resolved_cache: dict[str, str | None] = {}
     for v in vouchers_chunk:
         acct = v["DefaultDebitAccount"]
         branch, department, account = acct.get("Branch"), acct.get("Department"), acct.get("Account")
-        if not gl_accounts.is_valid(session, branch, department, account):
-            raise InvalidAccountError(
-                f"Cuenta contable inválida para voucher {v.get('ServiceLineId')} "
-                f"(proveedor {v.get('SupplierCode')}): {acct!r} no está registrada en el plan de cuentas",
-                voucher=str(v.get("ServiceLineId")),
-                account=f"{branch}/{department}/{account}",
+        if gl_accounts.is_valid(session, branch, department, account):
+            continue
+
+        supplier_code = v.get("SupplierCode")
+        if supplier_code not in resolved_cache:
+            resolved_cache[supplier_code] = gl_accounts.resolve_branch_from_history(
+                session, supplier_code, department, account
             )
+        resolved_branch = resolved_cache[supplier_code]
+
+        if resolved_branch is not None:
+            log.warning(
+                "  [api_client] Branch %r inválido para cuenta %s/%s (proveedor %s, voucher %s) — "
+                "resuelto a %r vía historial propio del proveedor (único branch, validado)",
+                branch, department, account, supplier_code, v.get("ServiceLineId"), resolved_branch,
+            )
+            acct["Branch"] = resolved_branch
+            continue
+
+        raise InvalidAccountError(
+            f"Cuenta contable inválida para voucher {v.get('ServiceLineId')} "
+            f"(proveedor {v.get('SupplierCode')}): {acct!r} no está registrada en el plan de cuentas "
+            f"y el proveedor no tiene un branch histórico único para resolverlo automáticamente",
+            voucher=str(v.get("ServiceLineId")),
+            account=f"{branch}/{department}/{account}",
+        )
 
 
 def create_invoice(
