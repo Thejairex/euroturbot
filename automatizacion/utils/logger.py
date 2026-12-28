@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from config.settings import LOG_DIR
+from utils import error_reporting
 
 
 def setup_logger(name: str = "automation", level: int = logging.INFO) -> logging.Logger:
@@ -34,6 +35,9 @@ def setup_logger(name: str = "automation", level: int = logging.INFO) -> logging
     file_handler = logging.FileHandler(log_dir / f"{name}.log", encoding="utf-8")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
+
+    # Copia de los errores a Centralog (no hace nada sin CENTRALOG_* en el .env).
+    error_reporting.install(logger)
 
     return logger
 

@@ -4,6 +4,7 @@ import json
 from collections import deque
 from pathlib import Path
 
+from centralog.frameworks.fastapi import register as centralog_register
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +29,7 @@ from data.tracker import ProcessTracker
 from main import run_manager
 
 app = FastAPI(title="Monitor de Automatización")
+centralog_register(app)  # reporta a Centralog los 500 del monitor
 
 # CORS: permite que el JS de dominios autorizados (terceros) consuma la API.
 # La auth va por API key en header/query (no cookies), así que no se habilitan

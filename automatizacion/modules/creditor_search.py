@@ -60,7 +60,16 @@ def open_supplier(page: Page, supplier_code: str) -> bool:
     # reintenta hasta 3 veces antes de rendirse.
     save_btn = page.get_by_role("button", name="Save")
     for attempt in range(3):
-        row.evaluate("el => el.click()")
+        try:
+            # Timeout corto: si el dropdown ya no está (el click de un intento previo
+            # SÍ navegó, solo que "Save" tardó en aparecer), no nos quedamos 30s
+            # colgados esperando un elemento que no va a volver — confirmado en vivo
+            # (2026-11-05, 1VHUA1): ese cuelgue de 30s tumbaba el proveedor entero y
+            # dejaba la página en un estado raro que hacía fallar en cascada a los
+            # siguientes proveedores.
+            row.evaluate("el => el.click()", timeout=5000)
+        except Exception:
+            pass
         page.wait_for_load_state("networkidle")
         try:
             expect(save_btn).to_be_visible(timeout=SEARCH_TIMEOUT)
@@ -71,7 +80,8 @@ def open_supplier(page: Page, supplier_code: str) -> bool:
             log.warning("  Proveedor %s: 'Save' no apareció tras el click (intento %d/3) — "
                         "reintentando", code, attempt + 1)
             # Releer la fila: si la búsqueda se resetió sola, el dropdown puede haber
-            # cambiado de posición/instancia.
+            # cambiado de posición/instancia. Si ya no existe, el próximo intento de
+            # click fallará rápido (timeout corto de arriba) y solo se re-espera Save.
             row = page.locator(".dropdown table tr").filter(has_text=code).first
 
     page.wait_for_timeout(1500)

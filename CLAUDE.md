@@ -76,13 +76,13 @@ automatizacion/
 │   ├── supplier_nav.py          # navigate_to_transactions() / exit_supplier()
 │   └── transaction_creator.py   # create_transaction() — REFERENCE, VOUCHER NO., CURRENCY
 ├── data/
-│   ├── tracker.py               # SQLite ProcessTracker (processed_files + processed_rows)
+│   ├── tracker.py               # ProcessTracker (processed_files + processed_rows) — SQLite o PostgreSQL según DB_CONNECTION
 │   └── excel_reader.py, excel_writer.py
 ├── monitor/                     # FastAPI dashboard + SSE
 ├── utils/{logger,wait_helpers}.py
 ├── input/                       # xlsx pendientes (orden alfabético)
 ├── processed/                   # xlsx movidos tras completar (shutil.move)
-└── outputs/                     # tracker.db, logs/, screenshots/, reports/, cache/
+└── outputs/                     # tracker.db (solo si DB_CONNECTION=sqlite), logs/, screenshots/, reports/, cache/
 ```
 
 ### Modelo de ejecución (threading)
@@ -113,9 +113,14 @@ Al finalizar, `_finish()` cierra el navegador en otro thread con `timeout=15s` y
 
 Headers en fila 2 (0-indexed), datos desde fila 3. Columna A (NaN) se descarta. Hojas llamadas `Sheet2` se ignoran (`get_sheet_names`).
 
-### Tracker (SQLite)
+### Tracker (SQLite o PostgreSQL)
 
-`outputs/tracker.db` con tablas `processed_files` (status por archivo + hash sha256) y `processed_rows` (status por fila + índice por status). Se usa para dedup entre corridas y reanudar archivos parcialmente procesados. En desarrollo usar `--no-tracker`. El monitor lo expone en `/api/tracker`.
+`data/tracker.py` soporta dos backends, elegidos por `DB_CONNECTION` en `.env`:
+
+- `sqlite` (default) → `outputs/tracker.db` local.
+- `pgsql` → PostgreSQL vía `psycopg2` (`DB_HOST`/`DB_PORT`/`DB_DATABASE`/`DB_USERNAME`/`DB_PASSWORD` en `.env`). Es el backend real usado en producción (migrado desde SQLite con `migrate_to_pg.py`).
+
+En ambos casos el esquema es el mismo: tablas `processed_files` (status por archivo + hash sha256) y `processed_rows` (status por fila + índice por status). Se usa para dedup entre corridas y reanudar archivos parcialmente procesados. En desarrollo usar `--no-tracker`. El monitor lo expone en `/api/tracker`.
 
 ### Flujo de archivos
 
