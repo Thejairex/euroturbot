@@ -1,0 +1,68 @@
+# Reconstruir el tracker desde TourplanNX
+
+Estudio del 2026-12-29. El tracker PostgreSQL anterior (`13.140.221.8`) se da por perdido.
+**No correr el bot hasta completar esto**: con el tracker vacío se vuelve a intentar todo lo ya cargado.
+
+## Qué se comprobó (solo lectura)
+
+- `GetAccountingTransactions` funciona desde el servidor. Para `1AGU02` devolvió 50.493 líneas.
+- Cada línea trae `TransactionType`, `Item`, `TransactionAmount`, `TransactionCurrency`,
+  `TransactionReference` y `RelatedReference`. **No trae número de voucher.**
+- `Item` es el `Booking_Reference` del Excel con el número rellenado a 6 dígitos (`ERFI9968` → `ERFI009968`).
+- Prueba con `1WAL01` contra el reporte del 2026-12-02: las 6 filas `ok` aparecen como líneas `Invoice`
+  con el mismo booking e importe; la fila `skipped` no aparece. Sus cheques figuran como líneas `Cheque`
+  con `RelatedReference` = referencia de la factura.
+- `GetCreditorVoucherDetails` dio HTTP 500 en la única prueba. No se investigó.
+
+## Fuentes que quedan en la PC de desarrollo (`automatizacion/`)
+
+| Fuente | Cubre | Uso |
+|---|---|---|
+| `outputs/reports/Datos3TK_registros_completos_20261202.csv` | 15.411 filas de Datos 3 (3.396 ok, 2.900 con cheque ok) | Validar la reconstrucción |
+| `outputs/logs/automation.log` | 2026-06-05 a 2026-12-14 | Segunda validación |
+| `input/` y `processed/` (`.xlsx`) | 1.365 proveedores | Filas a clasificar |
+| `outputs/tracker.db` | Solo "Datos 2", de junio, y está dañado | No sirve |
+
+## Primera opción a descartar: un Excel nuevo
+
+Los Excel tienen las columnas `InvoicedServiceCurrency` y `ChequeServiceCurrency`. En los tres archivos
+valen 0 en todas las filas, así que **no se sabe si el export las completa**. Preguntar a quien los genera.
+Si las completa, un export nuevo da el estado por voucher y es mejor que cualquier reconstrucción.
+Cómo comprobarlo: el voucher 4445 de `1AGU02` (cargado el 2026-12-03) debe venir con 44.
+
+## Reconstrucción desde TourplanNX
+
+1. Por proveedor, una llamada a `GetAccountingTransactions` (1.365 proveedores, solo lectura).
+2. Clave de cruce: proveedor + moneda + booking + importe. Entran **todas** las líneas `Invoice`,
+   también las cargadas a mano.
+3. La clave se repite mucho (en Datos 5 solo 24.237 de 121.928 filas tienen clave única). Se compara
+   por cantidad:
+   - facturas ≥ filas del grupo: todas `ok`;
+   - sin facturas: `pending`;
+   - menos facturas que filas: el grupo queda `skipped` para revisión manual (no se adivina cuál falta).
+4. Cheques: una factura está pagada si una línea `Cheque` la nombra en `RelatedReference`.
+   El tracker marca cheques por proveedor + moneda: marcar `ok` bloquea cheques futuros de ese par.
+5. Generar primero un reporte, sin escribir en ninguna base. Criterio para aceptarlo: encuentra las
+   3.396 filas `ok` del CSV; cada diferencia se explica.
+6. Recién entonces cargar la base `euroturbot` y pasar `~/euroturbot-tracker.env` al `.env` del bot.
+
+## Riesgos
+
+- No se recuperan los estados `failed`, `skipped` ni `disabled`: el bot los vuelve a evaluar.
+- La referencia es `INV{row_index}{proveedor}` sin nombre de archivo. Una fila de un Excel puede repetir
+  la referencia de otra, TourplanNX responde "Reference Exists" y el bot la marca `ok` sin cargarla.
+  El reporte debe listar las filas `pending` cuya referencia ya existe.
+- Que un grupo quede `ok` depende de que booking e importe coincidan exactamente; las facturas cargadas
+  con otro importe (por ejemplo en 0,00, T010) dejan la fila como `pending`.
+
+## Script de reporte
+
+`automatizacion/reconstruir_tracker.py` genera `outputs/reconstruccion/reporte.csv` y `cheques.csv`.
+No escribe en ninguna base. Probado sin conexión: las reglas con datos armados, y `1WAL01` con las
+líneas vistas en TourplanNX (6 de 6 `ok`). **La consulta de todos los proveedores todavía no se corrió.**
+
+Para correrlo en el servidor, los Excel van en `automatizacion/outputs/reconstruccion/excel/`
+(**nunca en `input/`**: el bot los procesaría). Primero una muestra con `--proveedores`.
+
+Además de las reglas de arriba, quedan `revisar`: los bookings con nota de crédito, los que tienen
+facturas por otro importe y las filas cuya referencia ya existe en TourplanNX.

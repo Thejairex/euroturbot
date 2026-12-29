@@ -158,3 +158,11 @@ A pedido del usuario ("Probá primero las rutas de error (1038, Cheque mismatch,
 - `servidor/bot.ps1` (`revisar`/`instalar`/`iniciar`/`estado`/`apagar`): monitor solo en `127.0.0.1`. Probado en la PC de desarrollo salvo `instalar`; falta probarlo en la PC remota.
 - **A verificar antes de correr:** desde la PC de desarrollo no se llega a la base del tracker (PostgreSQL). Si la remota tampoco llega, no correr nada.
 - Se incluye el fix de `open_supplier` que estaba sin commitear (click con timeout corto en el reintento).
+
+### Despliegue (2026-12-28)
+
+- El destino real es el servidor Linux `192.168.98.4`, carpeta `~/automatizaciones-anavic/euroturbot` (Docker, contenedor `euroturbot-monitor`, puerto 8500). Actualizado de `867c5d3` a `d42289e`; el monitor responde 200. Imagen anterior guardada como `euroturbot:antes-20261228`.
+- **Bloqueado:** el servidor no llega a la base del tracker (ni a la de su `.env` ni a la del `.env` de desarrollo, puerto 5432). No correr hasta resolverlo.
+- Faltan las variables `CENTRALOG_*` en el `.env` del servidor.
+- El puerto 8500 queda abierto a la red interna y el monitor no tiene login (ver T020).
+- 2026-12-29: creados base y rol `euroturbot` en `global-postgres` del servidor (vacíos, conexión probada). Datos en `~/euroturbot-tracker.env`; no pasarlos al `.env` del bot hasta migrar el historial desde `13.140.221.8` (PostgreSQL no responde, SSH sí).

@@ -36,7 +36,7 @@ def list_accounting_transactions(
             "ShowTrans": "All",
             "DateFrom": date_from,
         }
-    }, )
+    }, timeout=timeout)
     return body.get("AccountingTransactionLines") or []
 
 
