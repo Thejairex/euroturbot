@@ -153,8 +153,20 @@ def classify(rows: list[dict], lines_by_supplier: dict[str, list[dict]]) -> None
             else:
                 others.add(key)
 
-    # Facturas de un booking cuyo importe no coincide con ninguna fila.
-    unmatched = {key[:3] for key in invoices if key not in expected}
+    # Segunda pasada por cantidad: TourplanNX puede guardar la factura en otra moneda o
+    # con otro importe que el Excel (ARS cargado como USD, costo 0), pero hay una línea
+    # de factura por voucher. Lo que no consumió el cruce exacto se reparte por booking.
+    by_booking: dict[tuple, list[str]] = defaultdict(list)
+    for key, refs in invoices.items():
+        by_booking[key[:2]] += refs
+    spare = Counter({booking: len(refs) for booking, refs in by_booking.items()})
+    needed: Counter = Counter()
+    for key, count in expected.items():
+        if len(invoices.get(key, [])) >= count:
+            spare[key[:2]] -= count
+        else:
+            needed[key[:2]] += count
+    with_other_movements = {key[:2] for key in others}
 
     for r in rows:
         key = (r["proveedor"], r["booking"], r["moneda"], r["monto"])
@@ -162,18 +174,19 @@ def classify(rows: list[dict], lines_by_supplier: dict[str, list[dict]]) -> None
         if r["proveedor"] not in lines_by_supplier:
             r["estado"] = "sin_consultar"
             continue
-        refs = invoices.get(key, [])
-        if key in others:
-            r.update(estado="revisar", motivo="hay nota de crédito u otro movimiento igual")
-        elif len(refs) >= expected[key]:
-            r.update(estado="ok", referencia=refs[0])
+        booking = key[:2]
+        refs, motive = invoices.get(key, []), ""
+        if len(refs) < expected[key] and spare[booking] >= needed[booking]:
+            refs, motive = by_booking[booking], "por cantidad: importe o moneda distintos"
+        if booking in with_other_movements:
+            r.update(estado="revisar", motivo="el booking tiene nota de crédito u otro movimiento")
+        elif refs and (motive or len(refs) >= expected[key]):
+            r.update(estado="ok", referencia=refs[0], motivo=motive)
             paid_count = sum((r["proveedor"], ref) in paid for ref in refs)
             r["pago"] = "si" if paid_count == len(refs) else "parcial" if paid_count else "no"
-        elif refs:
+        elif spare[booking] > 0:
             r.update(estado="revisar",
-                     motivo=f"{len(refs)} factura(s) para {expected[key]} voucher(s) iguales")
-        elif key[:3] in unmatched:
-            r.update(estado="revisar", motivo="el booking tiene facturas por otro importe")
+                     motivo=f"{spare[booking]} factura(s) libres para {needed[booking]} voucher(s)")
         elif f"INV{r['row_index']}{r['proveedor']}" in references[r["proveedor"]]:
             r.update(estado="revisar",
                      motivo="la referencia que usaría el bot ya existe (la daría por cargada)")

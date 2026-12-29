@@ -66,3 +66,12 @@ Para correrlo en el servidor, los Excel van en `automatizacion/outputs/reconstru
 
 Además de las reglas de arriba, quedan `revisar`: los bookings con nota de crédito, los que tienen
 facturas por otro importe y las filas cuya referencia ya existe en TourplanNX.
+
+## Muestra del 2026-12-29 (Datos 3)
+
+Se leyeron 4 de 10 proveedores; la consulta se cortó con `MaxUsersExceeded`. De 1.042 filas que el
+reporte del 2 de diciembre daba `ok`, 114 no coincidían con el cruce por importe, y las 114 estaban
+en TourplanNX: la factura con la referencia vieja existe y contiene el booking. Causas: filas con
+costo 0 y filas en ARS cargadas en USD. Por eso hay una segunda pasada **por cantidad de facturas del
+booking** (marcada en la columna `motivo`). Puede dar `ok` de más si el booking tiene facturas de
+servicios que no están en los Excel. Falta volver a correr la muestra con esta regla.
