@@ -35,7 +35,7 @@ from .auth import ApiSession
 REQUEST_TIMEOUT = 60
 
 
-def get_voucher_details(
+def get_voucher_range(
     session: ApiSession,
     supplier_code: str,
     voucher_from: int,
@@ -45,9 +45,7 @@ def get_voucher_details(
     transaction_date: str | None = None,
     due_date: str | None = None,
 ) -> list[dict]:
-    """Devuelve la lista de VoucherDetails que realmente pertenecen a
-    `supplier_code` (y, si se pasa `currency`, también a esa moneda) dentro
-    del rango [voucher_from, voucher_to]."""
+    """Todo lo que devuelve el servidor para el rango, de CUALQUIER proveedor."""
     today = datetime.date.today().isoformat() + "T00:00:00"
     transaction_date = transaction_date or today
     due_date = due_date or today
@@ -72,7 +70,24 @@ def get_voucher_details(
             "IncludeAll": True,
         }
     }, timeout=REQUEST_TIMEOUT)
-    details = body.get("VoucherDetails") or []
+    return body.get("VoucherDetails") or []
+
+
+def get_voucher_details(
+    session: ApiSession,
+    supplier_code: str,
+    voucher_from: int,
+    voucher_to: int,
+    currency: str | None = None,
+    reference: str = "",
+    transaction_date: str | None = None,
+    due_date: str | None = None,
+) -> list[dict]:
+    """Devuelve la lista de VoucherDetails que realmente pertenecen a
+    `supplier_code` (y, si se pasa `currency`, también a esa moneda) dentro
+    del rango [voucher_from, voucher_to]."""
+    details = get_voucher_range(session, supplier_code, voucher_from, voucher_to, currency,
+                                reference, transaction_date, due_date)
     filtered = [v for v in details if v.get("SupplierCode") == supplier_code]
     if currency:
         filtered = [v for v in filtered if v.get("CostCurrency") == currency]

@@ -123,3 +123,25 @@ la lupa de la vía Playwright.
 
 Estos campos dicen el estado de cada voucher: consultarlos puede reemplazar el cruce por importe y
 cantidad, y resolver las filas `revisar`. Falta probar consultas por rango.
+
+### Consulta por rango: funciona (2026-12-30)
+
+Vouchers 4440 a 4460, `currency='USD'`: 21 vouchers de 9 proveedores; los 4 de 1AGU02 (4443, 4444, 4445 y
+4460) facturados. Sin moneda, el mismo rango había dado HTTP 500. El proveedor pedido no filtra en el
+servidor, así que recorriendo los números una vez por moneda se obtienen todos los proveedores.
+
+**Es mejor que el cruce por importe y cantidad.** Falta medir cuántos números entran en una consulta y
+cuánto tarda, y leer los números de voucher de los Excel para saber cuántas consultas hacen falta.
+
+## Plan vigente: por estado de voucher
+
+`automatizacion/reconstruir_por_vouchers.py` (reemplaza al cruce por importe). 225.736 filas; con
+`--ancho 5000` son 701 consultas (con 10.000, unas 360). No se midió cuánto tarda cada una ni el ancho
+máximo. Probado solo sin conexión.
+
+1. `--max-consultas 3` para medir. Usa la sesión guardada; `--login` inicia una sola si venció.
+2. Completo. Se puede cortar y seguir.
+3. `--solo-cache --cargar`, con las variables de `~/euroturbot-tracker.env`
+   (`docker exec --env-file`). `revisar` se carga como `skipped`. No pisa archivos ya cargados.
+
+**Los cheques no se cargan** y siguen pendientes. Las filas `ok` quedan sin referencia de factura.
