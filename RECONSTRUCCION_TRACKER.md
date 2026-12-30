@@ -145,3 +145,28 @@ máximo. Probado solo sin conexión.
    (`docker exec --env-file`). `revisar` se carga como `skipped`. No pisa archivos ya cargados.
 
 **Los cheques no se cargan** y siguen pendientes. Las filas `ok` quedan sin referencia de factura.
+
+### Medición (2026-12-30, sesión guardada)
+
+3 consultas ARS de ancho 5000: 3469, 3835 y 1908 vouchers, 2 a 3 s cada una. Quedan 698. Los rangos
+medidos son números bajos; los demás pueden tardar más.
+
+### Resultado completo (2026-12-30)
+
+701 consultas, sin errores. `outputs/reconstruccion/reporte_vouchers.csv` en el servidor.
+
+| Archivo | ok | pending | revisar |
+|---|---|---|---|
+| Datos TK | 75990 | 12404 | 3 |
+| Datos 3 | 3006 | 12404 | 1 |
+| Datos 5 | 12593 | 109333 | 2 |
+
+Los 12404 pendientes de TK y de Datos 3 son los mismos (proveedor, voucher) y están dentro de los de
+Datos 5: cargar los tres tal cual los deja pendientes tres veces.
+
+Contra el tracker viejo (Datos 3): ok→ok 2912, ok→pending 483, ok→revisar 1, skipped→ok 94,
+skipped→pending 11901, failed→pending 20.
+
+**Bug del bot:** 461 de esos 483 son proveedores con una sola fila. `process_row` llena el formulario,
+no presiona OK (`create_transaction`), sale con EXIT y marca la fila `ok`: según el código, nunca se
+cargaron. Falta corregirlo antes de correr.

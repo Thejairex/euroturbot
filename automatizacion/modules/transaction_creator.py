@@ -129,27 +129,6 @@ def fill_currency(page: Page, currency_code: str) -> None:
         page.wait_for_timeout(500)
 
 
-def create_transaction(page: Page, row_data: dict, row_index: int) -> None:
-    log.info("  Llenando formulario Create Transaction...")
-
-    _wait_for_spinner(page)
-
-    dialog = page.get_by_role("dialog")
-    expect(dialog.get_by_text("Create Transaction")).to_be_visible(timeout=MODAL_TIMEOUT)
-
-    supplier_code = (row_data.get("Supplier_Code") or "").strip()
-    reference = f"INV{row_index}{supplier_code}"
-    dialog.locator("input.tpdescription-transactionreference").fill(reference)
-
-    voucher = str(row_data["Voucher_Number"])
-    dialog.locator("input.tpnumber-vouchernumber").fill(voucher)
-
-    currency = row_data["Service_Cost_Currency"].strip()
-    fill_currency(page, currency)
-
-    log.info("  Formulario llenado correctamente (OK sin presionar)")
-
-
 def create_bulk_transaction(page: Page, expected_total: float, currency: str, reference: str) -> None:
     """Llena el modal Create Transaction para el proceso masivo.
 

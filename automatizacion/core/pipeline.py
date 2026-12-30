@@ -26,17 +26,15 @@ from config.settings import (
     VOUCHER_MAX_GAP,
 )
 from config.urls import spa_url
-from checks.cheque_creator import read_invoice_summary_by_currency
-from checks.cheque_pipeline import emit_cheque_for_currency, load_exempt_suppliers
+from checks.cheque_pipeline import load_exempt_suppliers
 from core.backend import get_backend
 from core.exceptions import SupplierNotFoundError
 from core.grouping import group_rows_by_supplier, write_skipped_report, write_oversized_report
 from data.tracker import ProcessTracker
-from modules.creditor_search import open_supplier, reactivate_creditor, insert_disabled
+from modules.creditor_search import open_supplier, insert_disabled
 from modules.login import ensure_logged_in
 from modules.supplier_nav import navigate_to_transactions, exit_supplier
 from modules.transaction_creator import (
-    create_transaction,
     abort_transaction,
     VoucherSearchTimeout,
     InvoiceMismatchError,
@@ -259,7 +257,7 @@ def _emit_cheque_via_backend(backend, tracker: ProcessTracker | None, supplier_c
                               search_until_date: str | None = None) -> str:
     """Igual que checks.cheque_pipeline.emit_cheque_for_currency pero vía `backend` en vez
     de `page` directo — se usa desde el camino chunked (ver core/backend.py), sin tocar
-    checks/cheque_pipeline.py (sigue siendo el que usa run_cheque_pipeline/process_row).
+    checks/cheque_pipeline.py (sigue siendo el que usa run_cheque_pipeline).
     Devuelve 'ok' | 'skipped' | 'failed'."""
     if tracker and tracker.is_cheque_done(supplier_code, currency):
         log.info("  %s/%s ya tiene cheque ok — skip (idempotencia)", supplier_code, currency)
@@ -448,7 +446,7 @@ def get_data_rows(filepath: Path, sheet_name: str | None = None) -> list[dict]:
         if not sheets:
             return []
         sheet_name = sheets[0]
-    # Aguas abajo (grouping / process_row / init_rows) solo se usan estas 5 columnas de las
+    # Aguas abajo (grouping / init_rows) solo se usan estas 5 columnas de las
     # 23 del archivo. Leerlas TODAS como objetos sobre 593k filas revienta la RAM (pico de
     # varios GB); por eso: (1) lectura liviana de las primeras filas para ubicar la fila de
     # headers, (2) lectura completa pero SOLO de las 5 columnas necesarias (usecols) → ~5x
@@ -569,129 +567,6 @@ def scan_and_disable_deleted_suppliers(page, tracker: ProcessTracker, filename: 
     return {"scanned": scanned, "suppliers_disabled": suppliers_disabled, "rows_disabled": rows_disabled}
 
 
-def process_row(page, row: dict, row_index: int, filename: str, tracker: ProcessTracker | None, stats,
-                stop_event: Event | None = None, exempt_suppliers: set[str] | None = None):
-    """Procesa un único registro. Se usa cuando el proveedor tiene solo 1 voucher."""
-    supplier_code = (row.get("Supplier_Code") or "").strip()
-    voucher = row.get("Voucher_Number", "?")
-
-    if stop_event and stop_event.is_set():
-        raise PipelineStopped()
-
-    log.info("  Procesando fila %d: %s (proveedor: %s)", row_index, voucher, supplier_code)
-    stats.set_activity(supplier=supplier_code, currency=row.get("Service_Cost_Currency", ""), voucher=voucher, voucher_idx=1, voucher_total=1)
-
-    if tracker:
-        tracker.mark_row_processing(filename, row_index)
-
-    try:
-        is_deleted = open_supplier(page, supplier_code)
-        navigate_to_transactions(page)
-        # No exigir is_deleted (texto "deleted" en el nombre): hay proveedores con
-        # SupplierIsDeleted=true real cuyo nombre no lo refleja (ej. 1SCH04) — el chequeo
-        # de INSERT deshabilitado ya es una señal confiable por sí sola (lee el atributo
-        # DOM real), y reactivate_creditor() no hace nada destructivo si el checkbox ya
-        # estaba desmarcado (falso positivo transitorio), solo cuesta unos segundos extra.
-        if insert_disabled(page):
-            log.warning("  Fila %d: proveedor %s tiene INSERT deshabilitado — intentando "
-                        "reactivar automáticamente...", row_index, supplier_code)
-            try:
-                unflagged = reactivate_creditor(page, supplier_code)
-            except Exception as e:
-                log.error("  Reactivación de %s falló: %s", supplier_code, e)
-                unflagged = False
-
-            if unflagged:
-                navigate_to_transactions(page)
-
-            if not unflagged:
-                reason = "Proveedor DELETED en TourplanNX — checkbox ya desmarcado o no se pudo guardar"
-            elif insert_disabled(page):
-                reason = "Proveedor reactivado pero INSERT sigue deshabilitado tras reintento"
-            else:
-                reason = None
-
-            if reason:
-                log.warning("  Fila %d FAILED tras reintento: %s — %s", row_index, supplier_code, reason)
-                if tracker:
-                    tracker.mark_row_failed(filename, row_index, reason)
-                stats.add_voucher_result({
-                    "filename": filename, "supplier_code": supplier_code,
-                    "voucher": str(voucher), "currency": row.get("Service_Cost_Currency", ""),
-                    "status": "failed", "error": reason, "row_index": row_index,
-                })
-                exit_supplier(page)
-                return
-
-            log.info("  Proveedor %s reactivado automáticamente — continuando carga", supplier_code)
-            stats.add_reactivated({"filename": filename, "supplier_code": supplier_code, "row_index": row_index})
-        page.locator("#creditorview").get_by_role("button", name="INSERT").click()
-        create_transaction(page, row, row_index)
-        page.get_by_role("dialog").get_by_role("button", name="EXIT").click()
-        page.get_by_role("dialog").wait_for(state="hidden", timeout=5000)
-
-        # Cheque inline (mismo criterio que process_supplier_group): antes de salir del
-        # proveedor, mientras seguimos parados en Transactions.
-        currency = (row.get("Service_Cost_Currency") or "").strip()
-        if currency and (not exempt_suppliers or supplier_code.strip().upper() not in exempt_suppliers):
-            summary = read_invoice_summary_by_currency(page, supplier_code)
-            if currency in summary:
-                emit_cheque_for_currency(
-                    page, tracker, supplier_code, currency, row_index=row_index,
-                    due=summary[currency]["date"], total=summary[currency]["total"],
-                    search_until_date=summary[currency].get("search_until"),
-                )
-
-        exit_supplier(page)
-        if tracker:
-            tracker.mark_row_ok(filename, row_index)
-        stats.add_voucher_result({
-            "filename": filename, "supplier_code": supplier_code,
-            "voucher": str(voucher), "currency": row.get("Service_Cost_Currency", ""),
-            "status": "ok", "error": None, "row_index": row_index,
-        })
-        log.info("  Fila %d OK: %s", row_index, voucher)
-    except SupplierNotFoundError as e:
-        if tracker:
-            tracker.mark_row_skipped(filename, row_index)
-        stats.add_voucher_result({
-            "filename": filename, "supplier_code": supplier_code,
-            "voucher": str(voucher), "currency": row.get("Service_Cost_Currency", ""),
-            "status": "skipped", "error": str(e), "row_index": row_index,
-        })
-        log.warning("  Fila %d SKIPPED (proveedor no encontrado): %s — %s", row_index, voucher, e)
-    except Exception as e:
-        if tracker:
-            tracker.mark_row_failed(filename, row_index, str(e))
-        stats.add_voucher_result({
-            "filename": filename, "supplier_code": supplier_code,
-            "voucher": str(voucher), "currency": row.get("Service_Cost_Currency", ""),
-            "status": "failed", "error": str(e), "row_index": row_index,
-        })
-        log.error("  Fila %d FAILED: %s — %s", row_index, voucher, e)
-        # Hard recovery: a diferencia de process_supplier_group, este except no tenía
-        # ninguna limpieza de página — confirmado en vivo (2026-11-05) que una excepción acá
-        # (ej. timeout esperando un elemento que ya no existe tras una navegación fallida)
-        # deja la página en un estado roto (a veces el Home de TourplanNX en vez de
-        # Creditors) y tumba en cascada TODAS las filas siguientes hasta que alguien corta
-        # el proceso a mano. Mismo patrón de recuperación que ya usa cheque_pipeline.py.
-        try:
-            abort_transaction(page)
-        except Exception:
-            pass
-        try:
-            exit_supplier(page)
-        except Exception:
-            pass
-        try:
-            page.goto(spa_url("creditor"))
-            page.reload(wait_until="networkidle")
-            page.wait_for_load_state("networkidle", timeout=15000)
-            ensure_logged_in(page, stats)
-        except Exception:
-            pass
-
-
 def process_supplier_group(
     backend,
     group: dict,
@@ -745,15 +620,6 @@ def process_supplier_group(
             })
         return
 
-    if group["size"] == 1:
-        rec = records[0]
-        # process_row sigue operando sobre `page` directo (flujo DOM liviano de 1 sola
-        # factura, distinto del masivo/lupa de abajo) — ver core/backend.py, solo
-        # PlaywrightBackend está realmente conectado a run_pipeline hoy.
-        process_row(backend.page, rows[rec["row_index"]], rec["row_index"], filename, tracker, stats,
-                   stop_event=stop_event, exempt_suppliers=exempt_suppliers)
-        return
-
     if not group["total_by_currency"]:
         log.warning("  Proveedor %s — todos los registros son MEP, nada que procesar", supplier_code)
         return
@@ -787,7 +653,7 @@ def process_supplier_group(
         is_deleted = backend.open_supplier(supplier_code)
         backend.navigate_to_transactions()
 
-        # No exigir is_deleted (ver comentario análogo en process_row): el chequeo de
+        # No exigir is_deleted: el chequeo de
         # INSERT deshabilitado ya es confiable por sí solo.
         if backend.insert_disabled():
             log.warning("  Proveedor %s: INSERT deshabilitado — intentando reactivar "

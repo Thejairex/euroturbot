@@ -152,8 +152,7 @@ MONITOR_CORS_ORIGINS = [
 #   no se leen para nada.
 # EXECUTION_BACKEND=api: habilita un HybridBackend (ver core/backend.py) que sigue
 #   usando Playwright para TODO lo de sesión/DOM (open_supplier, navigate_to_transactions,
-#   insert_disabled, reactivate_creditor, exit_supplier, recover) y para el camino de 1
-#   solo voucher (process_row, que no tiene equivalente ApiBackend todavía) — SOLO
+#   insert_disabled, reactivate_creditor, exit_supplier, recover) — SOLO
 #   create_invoice_chunk/existing_references pasan a ApiBackend, y SOLO para los
 #   proveedores en API_BACKEND_SUPPLIER_ALLOWLIST (canary). Cheques quedan en
 #   Playwright para todos salvo que el proveedor esté en

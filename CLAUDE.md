@@ -74,7 +74,7 @@ automatizacion/
 │   ├── login.py                 # do_login(), ensure_logged_in()
 │   ├── creditor_search.py       # open_supplier(code)
 │   ├── supplier_nav.py          # navigate_to_transactions() / exit_supplier()
-│   └── transaction_creator.py   # create_transaction() — REFERENCE, VOUCHER NO., CURRENCY
+│   └── transaction_creator.py   # create_bulk_transaction() / add_vouchers_via_search()
 ├── data/
 │   ├── tracker.py               # ProcessTracker (processed_files + processed_rows) — SQLite o PostgreSQL según DB_CONNECTION
 │   └── excel_reader.py, excel_writer.py
@@ -95,13 +95,9 @@ Al finalizar, `_finish()` cierra el navegador en otro thread con `timeout=15s` y
 
 1. `open_supplier(page, supplier_code)` — escribe en `#searchSupplier input[type='text']`, espera `.dropdown table tr`, clickea la fila con el código, espera botón "Save".
 2. `navigate_to_transactions(page)` — click hamburguesa vía `page.evaluate`, ACCOUNTING + TRANSACTIONS con `force=True`.
-3. Click `INSERT`.
-4. `create_transaction(page, row, row_index)`:
-   - Espera que desaparezca `.spinner`.
-   - **REFERENCE** (`input.tpdescription-transactionreference`) → `{row_index}_{Supplier_Code}_{Voucher_Number}`.
-   - **VOUCHER NO.** (`input.tpnumber-vouchernumber`) → del Excel.
-   - **CURRENCY**: `page.evaluate()` encuentra el input por su valor predefinido ("ARS"/"Pesos"), setea con `Object.getOwnPropertyDescriptor(...).set` (no `.fill()` porque rompe el binding Angular), espera 2s, `ArrowDown`, clickea fila del dropdown con el código.
-5. EXIT del modal → `exit_supplier()` → vuelta al creditor search.
+3. Por moneda, `_cargar_chunk_factura` crea la factura (ref `INV{row_index}{Supplier_Code}`) con sus vouchers y la guarda, también si el proveedor tiene una sola fila.
+4. **CURRENCY** (`fill_currency`): `page.evaluate()` encuentra el input por su valor predefinido ("ARS"/"Pesos"), setea con `Object.getOwnPropertyDescriptor(...).set` (no `.fill()` porque rompe el binding Angular) y clickea la fila del dropdown.
+5. Cheque de la moneda → `exit_supplier()` → vuelta al creditor search.
 
 ### Datos del Excel
 

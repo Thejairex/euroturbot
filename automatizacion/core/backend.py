@@ -5,9 +5,8 @@ interfaz común chica, siguiendo el diseño del plan de migración
 "Diseño: estructura de módulos nuevos").
 
 Conectado a core/pipeline.py (process_supplier_group/_cargar_chunk_factura, vía
-run_pipeline) — ver DECISIONS.md, sesión 2026-12-04. checks/cheque_pipeline.py y
-process_row (camino de 1 solo voucher) siguen recibiendo `page` directamente, sin
-cambios, a propósito (ver HybridBackend más abajo).
+run_pipeline) — ver DECISIONS.md, sesión 2026-12-04. checks/cheque_pipeline.py sigue
+recibiendo `page` directamente, a propósito (ver HybridBackend más abajo).
 
 HybridBackend: implementa ExecutionBackend combinando PlaywrightBackend (siempre, para
 sesión/DOM: open_supplier/navigate_to_transactions/insert_disabled/reactivate_creditor/
@@ -359,8 +358,7 @@ class ApiBackend:
 
 class HybridBackend:
     """Playwright para TODO lo de sesión/DOM (open_supplier/navigate_to_transactions/
-    insert_disabled/reactivate_creditor/exit_supplier/recover/.page — process_row, el
-    camino de 1 solo voucher, solo sabe hablar con `.page`) + ApiBackend SOLO para
+    insert_disabled/reactivate_creditor/exit_supplier/recover/.page) + ApiBackend SOLO para
     create_invoice_chunk/existing_references de los proveedores en `invoice_allowlist`,
     y SOLO para create_cheque/read_invoice_summary_by_currency de los proveedores en
     `cheque_allowlist` (gate separado y más angosto a propósito — ver T015 en
