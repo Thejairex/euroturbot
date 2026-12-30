@@ -292,6 +292,10 @@ class ApiBackend:
             v = resolved_by_num.get(str(_voucher_int(r["voucher"])))
             if v is None:
                 notfound_idx.append(r["row_index"])
+            elif vouchers.is_invoiced(v):
+                log.warning("    [backend] Voucher %s ya facturado en TourplanNX — no se vuelve a cargar",
+                            v["ServiceLineId"])
+                notfound_idx.append(r["row_index"])
             else:
                 matched.append((r, v))
 

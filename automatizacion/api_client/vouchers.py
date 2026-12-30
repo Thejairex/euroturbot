@@ -77,3 +77,13 @@ def get_voucher_details(
     if currency:
         filtered = [v for v in filtered if v.get("CostCurrency") == currency]
     return filtered
+
+
+def is_invoiced(voucher: dict) -> bool:
+    """La búsqueda (IncludeAll) también devuelve vouchers ya facturados.
+
+    Comprobado en vivo (2026-12-30, 1AGU02): el 4445, facturado, vino con
+    InvoicedPrice=44 y el aviso VoucherPreviouslyClosed; el 5665, sin facturar,
+    con InvoicedPrice=0 y sin ese aviso."""
+    return bool(voucher.get("InvoicedPrice")) or \
+        "VoucherPreviouslyClosed" in (voucher.get("Warnings") or [])

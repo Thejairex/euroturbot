@@ -107,3 +107,19 @@ Pasarlas a `pending` solo si se comprueba que la búsqueda de vouchers no devuel
 por un voucher ya facturado (1AGU02, 4445) y ver si aparece. El servidor tiene `EXECUTION_BACKEND=api`
 y ese camino manda `IncludeAll: true`; no se sabe si eso incluye los facturados. Si los incluye, el bot
 podría facturarlos dos veces.
+
+## La búsqueda de vouchers devuelve los ya facturados (2026-12-30)
+
+`GetCreditorVoucherDetails` con `IncludeAll: true`, 1AGU02:
+
+| Voucher | `VoucherStatus` | `InvoicedPrice` | `VoucherPreviouslyClosed` |
+|---|---|---|---|
+| 4445 (facturado) | `Closed` | 44.0 | sí |
+| 5665 (sin facturar) | `NotPrinted` | 0.0 | no |
+
+El bot no filtraba: por la vía API habría intentado facturar de nuevo (no se sabe si TourplanNX lo
+rechaza). `vouchers.is_invoiced` los excluye ahora y la fila queda `skipped`. No se comprobó qué hace
+la lupa de la vía Playwright.
+
+Estos campos dicen el estado de cada voucher: consultarlos puede reemplazar el cruce por importe y
+cantidad, y resolver las filas `revisar`. Falta probar consultas por rango.
