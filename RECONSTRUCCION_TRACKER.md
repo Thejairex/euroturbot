@@ -170,3 +170,21 @@ skipped→pending 11901, failed→pending 20.
 **Bug del bot:** 461 de esos 483 son proveedores con una sola fila. `process_row` llena el formulario,
 no presiona OK (`create_transaction`), sale con EXIT y marca la fila `ok`: según el código, nunca se
 cargaron. Falta corregirlo antes de correr.
+
+### Carga preparada (sin ejecutar)
+
+Cada voucher pendiente queda pendiente en un solo archivo (el que más tiene: Datos 5); en los otros es
+`repetido` y se carga como `skipped`. Esperado: Datos 5 109333 pendientes, TK y Datos 3 ninguno.
+
+En el servidor, tras desplegar:
+
+```bash
+docker exec --env-file ~/euroturbot-tracker.env euroturbot-monitor sh -c \
+  'python reconstruir_por_vouchers.py outputs/reconstruccion/excel/*.xlsx --solo-cache --cargar'
+```
+
+Antes de confirmar, la primera línea `Cargando en` debe decir `pgsql` y `euroturbot`. El bot tiene que
+correr con esas mismas variables en `.env` y con el mismo Excel (mismo nombre y contenido) en `input/`.
+
+**Riesgo abierto:** la referencia `INV{fila}{proveedor}` no distingue archivos. Si una factura de Datos 5
+coincide con una ya cargada desde otro archivo, `_classify_by_loaded` marca `skipped` sin cargar.

@@ -15,6 +15,7 @@ Estados:
     ok            el voucher está facturado
     pending       el voucher existe y no está facturado
     revisar       la búsqueda no lo devuelve (se carga como 'skipped')
+    repetido      pendiente que ya queda pendiente en otro archivo (se carga como 'skipped')
     sin_consultar su rango todavía no se consultó (impide --cargar)
 """
 import argparse
@@ -135,6 +136,18 @@ def classify(rows: list[dict], found: dict, covered: dict) -> None:
             r["estado"] = "sin_consultar"
 
 
+def mark_repeated(rows: list[dict]) -> None:
+    """Deja cada voucher pendiente en una sola fila: la del archivo con más pendientes."""
+    pending = [r for r in rows if r["estado"] == "pending"]
+    size = Counter(r["archivo"] for r in pending)
+    seen = set()
+    for r in sorted(pending, key=lambda r: (-size[r["archivo"]], r["archivo"], r["row_index"])):
+        key = (r["proveedor"], voucher_number(r["voucher"]))
+        if key in seen:
+            r["estado"] = "repetido"
+        seen.add(key)
+
+
 def load_tracker(tracker: ProcessTracker, files: list[Path], rows: list[dict]) -> None:
     """Carga cada Excel completo con sus estados. No pisa archivos ya cargados."""
     for path in files:
@@ -147,8 +160,13 @@ def load_tracker(tracker: ProcessTracker, files: list[Path], rows: list[dict]) -
         tracker.init_rows(path.name, records)
         tracker.mark_rows_ok_bulk(path.name, [r["row_index"] for r in mine if r["estado"] == "ok"])
         tracker.mark_rows_skipped_bulk(
-            path.name, [r["row_index"] for r in mine if r["estado"] == "revisar"])
-        print(f"{path.name}: cargadas {len(records)} filas")
+            path.name, [r["row_index"] for r in mine if r["estado"] in ("revisar", "repetido")])
+        left = tracker.count_rows_by_status("pending", path.name)
+        expected = sum(r["estado"] == "pending" for r in mine)
+        if left != expected:
+            raise SystemExit(f"{path.name}: quedaron {left} filas pendientes y se esperaban "
+                             f"{expected}. NO correr el bot: vaciar el tracker y volver a cargar.")
+        print(f"{path.name}: cargadas {len(records)} filas, {left} pendientes")
 
 
 def main() -> int:
@@ -170,6 +188,7 @@ def main() -> int:
         found, covered = load_cache()
 
     classify(rows, found, covered)
+    mark_repeated(rows)
     columns = ["archivo", "row_index", "proveedor", "voucher", "moneda", "monto", "estado"]
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     write_csv(OUT_DIR / "reporte_vouchers.csv", columns, [[r[c] for c in columns] for r in rows])
