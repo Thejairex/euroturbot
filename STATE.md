@@ -179,4 +179,15 @@ A pedido del usuario ("Probá primero las rutas de error (1038, Cheque mismatch,
 
 Causa confirmada: en el servidor la cookie se llama `TPT_|TourplanNX` y `api_client/auth.py` buscaba
 `TPT_|tourplannx`, así que iniciaba sesión antes de cada consulta (12 logins el 2026-12-29).
-Corregido en `auth.py`; **falta desplegarlo**. Mientras tanto, no consultar la API desde el servidor.
+Corregido en `auth.py` y desplegado.
+
+## Tracker reconstruido y cargado (2026-12-30)
+
+- Sesiones: corrección de `auth.py` desplegada. Reutilizar siempre la sesión guardada.
+- Desplegado hasta `4523d56`: no se vuelve a facturar lo facturado (vía API), las filas de un solo voucher
+  ya guardan la factura (antes quedaban `ok` sin cargar) y `reconstruir_por_vouchers.py`.
+- Base `euroturbot` cargada y verificada: 225.736 filas; 109.333 `pending`, todas en Datos 5.
+- **No correr el bot todavía:** su `.env` no apunta a esa base; faltan los cheques; las referencias
+  ya llevan marca de archivo (`core/references.py`), falta desplegarlo; la vía por pantalla no filtra
+  facturados; falta una prueba controlada. No lanzar la corrida de cheques aparte: toma todas las filas `ok`,
+  también las reconstruidas.

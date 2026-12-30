@@ -174,7 +174,7 @@ cargaron. Falta corregirlo antes de correr.
 ### Carga preparada (sin ejecutar)
 
 Cada voucher pendiente queda pendiente en un solo archivo (el que más tiene: Datos 5); en los otros es
-`repetido` y se carga como `skipped`. Esperado: Datos 5 109333 pendientes, TK y Datos 3 ninguno.
+`repetido` y se carga como `skipped`. Reporte generado en el servidor (2026-12-30): Datos 5 109333 pendientes; TK y Datos 3, 12404 repetidos y ningún pendiente.
 
 En el servidor, tras desplegar:
 
@@ -188,3 +188,9 @@ correr con esas mismas variables en `.env` y con el mismo Excel (mismo nombre y 
 
 **Riesgo abierto:** la referencia `INV{fila}{proveedor}` no distingue archivos. Si una factura de Datos 5
 coincide con una ya cargada desde otro archivo, `_classify_by_loaded` marca `skipped` sin cargar.
+
+**Cargado el 2026-12-30** en `euroturbot` (verificado en la base): Datos 5 ok 12593 / pending 109333 / skipped 2; TK ok 75990 / skipped 12407; Datos 3 ok 3006 / skipped 12405.
+
+**Referencias (2026-12-30):** resuelto el riesgo de referencias repetidas: `INV{marca}{fila}{proveedor}`
+(`core/references.py`, 2 letras según el nombre del Excel; máximo 17 de 20 caracteres con estos datos).
+No renombrar un Excel a medio procesar. Probado sin conexión; falta desplegar.

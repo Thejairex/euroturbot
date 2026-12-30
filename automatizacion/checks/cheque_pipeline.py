@@ -16,6 +16,7 @@ from config.settings import (
 )
 from config.urls import spa_url
 from core.exceptions import SupplierNotFoundError
+from core.references import cheque_reference, invoice_reference
 from data.tracker import ProcessTracker
 from modules.creditor_search import open_supplier, insert_disabled, reactivate_creditor
 from modules.login import ensure_logged_in
@@ -58,7 +59,7 @@ def load_exempt_suppliers() -> set[str]:
     return {ln.strip().upper() for ln in text.splitlines() if ln.strip()}
 
 
-def _plan_from_tracker(tracker: ProcessTracker) -> dict:
+def _plan_from_tracker(tracker: ProcessTracker, files: dict | None = None) -> dict:
     """Agrupa los vouchers ok por proveedor → {supplier_code: {currency: min_row_index}}."""
     plan: dict[str, dict[str, int]] = {}
     for r in get_ok_vouchers(tracker=tracker):
@@ -70,38 +71,41 @@ def _plan_from_tracker(tracker: ProcessTracker) -> dict:
         cur_map = plan.setdefault(sup, {})
         if cur not in cur_map or ri < cur_map[cur]:
             cur_map[cur] = ri
+            if files is not None:
+                files[sup, cur] = r.get("filename")
     return plan
 
 
 def emit_cheque_for_currency(page, tracker: ProcessTracker | None, supplier_code: str,
                              currency: str, row_index: int, due, total: float,
-                             search_until_date: str | None = None) -> str:
+                             search_until_date: str | None = None,
+                             filename: str | None = None) -> str:
     """Emite (o reintenta) el cheque de supplier_code/currency si no hay uno 'ok' ya
     (idempotente vía tracker.is_cheque_done). Asume la página ya posicionada en
     Transactions de ese proveedor (sin ningún modal abierto). Devuelve 'ok' | 'skipped' | 'failed'."""
     if tracker and tracker.is_cheque_done(supplier_code, currency):
         log.info("  %s/%s ya tiene cheque ok — skip (idempotencia)", supplier_code, currency)
         return "skipped"
-    reference = f"{CHEQUE_REFERENCE_PREFIX}{row_index}{supplier_code}"
-    invoice_reference = f"INV{row_index}{supplier_code}"
+    reference = cheque_reference(CHEQUE_REFERENCE_PREFIX, filename, row_index, supplier_code)
+    inv_reference = invoice_reference(filename, row_index, supplier_code)
     try:
         found = create_cheque(page, supplier_code, currency, reference, total, due,
                               CHEQUE_PAYMENT_TYPE, search_until_date)
         if tracker:
             if found and found > 0:
                 tracker.mark_cheque_ok(supplier_code, currency, reference, due,
-                                       invoice_reference=invoice_reference)
+                                       invoice_reference=inv_reference)
                 return "ok"
             tracker.mark_cheque_failed(
                 supplier_code, currency, reference,
                 "Select Invoice Lines sin invoices (FOUND=0)", due,
-                invoice_reference=invoice_reference)
+                invoice_reference=inv_reference)
             return "failed"
     except Exception as e:
         log.error("  Cheque %s/%s FAILED: %s", supplier_code, currency, e)
         if tracker:
             tracker.mark_cheque_failed(supplier_code, currency, reference, str(e), due,
-                                       invoice_reference=invoice_reference)
+                                       invoice_reference=inv_reference)
         return "failed"
     return "failed"
 
@@ -116,13 +120,14 @@ def run_cheque_pipeline(page, stats, tracker: ProcessTracker | None = None,
     Si se pasa `stop_event`, se chequea entre proveedores (stop cooperativo): no
     interrumpe el cheque en curso, corta el loop limpio en la siguiente iteración.
     """
+    files: dict = {}  # (proveedor, moneda) → Excel de la fila que da la REFERENCE
     test_config = test_config or {}
     supplier_filter = test_config.get("supplier")
     suppliers_filter = test_config.get("suppliers")
 
     plan: dict[str, dict[str, int]] = {}
     if tracker:
-        plan = _plan_from_tracker(tracker)
+        plan = _plan_from_tracker(tracker, files)
 
     if suppliers_filter:
         plan = {s: c for s, c in plan.items() if s in suppliers_filter}
@@ -211,12 +216,14 @@ def run_cheque_pipeline(page, stats, tracker: ProcessTracker | None = None,
                                 "— skip (revisar carga de invoices)", supplier_code, currency)
                     if tracker:
                         row_index = currency_rows.get(currency, i)
-                        reference = f"{CHEQUE_REFERENCE_PREFIX}{row_index}{supplier_code}"
+                        filename = files.get((supplier_code, currency))
+                        reference = cheque_reference(CHEQUE_REFERENCE_PREFIX, filename,
+                                                     row_index, supplier_code)
                         tracker.mark_cheque_failed(
                             supplier_code, currency, reference,
                             "Invoices pendientes cargados en $0.00 — revisar carga de invoices",
                             summary[currency]["date"],
-                            invoice_reference=f"INV{row_index}{supplier_code}")
+                            invoice_reference=invoice_reference(filename, row_index, supplier_code))
                     continue
                 # row_index para la REFERENCE: el más bajo de la moneda (tracker) o, en
                 # modo grilla sin tracker, el índice de enumeración (único por moneda
@@ -226,6 +233,7 @@ def run_cheque_pipeline(page, stats, tracker: ProcessTracker | None = None,
                     page, tracker, supplier_code, currency, row_index,
                     due=summary[currency]["date"], total=summary[currency]["total"],
                     search_until_date=summary[currency].get("search_until"),
+                    filename=files.get((supplier_code, currency)),
                 )
 
             exit_supplier(page)

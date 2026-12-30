@@ -29,6 +29,7 @@ from config.urls import spa_url
 from checks.cheque_pipeline import load_exempt_suppliers
 from core.backend import get_backend
 from core.exceptions import SupplierNotFoundError
+from core.references import cheque_reference, invoice_reference
 from core.grouping import group_rows_by_supplier, write_skipped_report, write_oversized_report
 from data.tracker import ProcessTracker
 from modules.creditor_search import open_supplier, insert_disabled
@@ -254,7 +255,8 @@ def _read_existing_references(page, supplier_code: str) -> dict[str, set[str]]:
 
 def _emit_cheque_via_backend(backend, tracker: ProcessTracker | None, supplier_code: str,
                               currency: str, row_index: int, due, total: float,
-                              search_until_date: str | None = None) -> str:
+                              search_until_date: str | None = None,
+                              filename: str | None = None) -> str:
     """Igual que checks.cheque_pipeline.emit_cheque_for_currency pero vía `backend` en vez
     de `page` directo — se usa desde el camino chunked (ver core/backend.py), sin tocar
     checks/cheque_pipeline.py (sigue siendo el que usa run_cheque_pipeline).
@@ -262,26 +264,26 @@ def _emit_cheque_via_backend(backend, tracker: ProcessTracker | None, supplier_c
     if tracker and tracker.is_cheque_done(supplier_code, currency):
         log.info("  %s/%s ya tiene cheque ok — skip (idempotencia)", supplier_code, currency)
         return "skipped"
-    reference = f"{CHEQUE_REFERENCE_PREFIX}{row_index}{supplier_code}"
-    invoice_reference = f"INV{row_index}{supplier_code}"
+    reference = cheque_reference(CHEQUE_REFERENCE_PREFIX, filename, row_index, supplier_code)
+    inv_reference = invoice_reference(filename, row_index, supplier_code)
     try:
         found = backend.create_cheque(supplier_code, currency, reference, total, due,
                                       CHEQUE_PAYMENT_TYPE, search_until_date)
         if tracker:
             if found and found > 0:
                 tracker.mark_cheque_ok(supplier_code, currency, reference, due,
-                                       invoice_reference=invoice_reference)
+                                       invoice_reference=inv_reference)
                 return "ok"
             tracker.mark_cheque_failed(
                 supplier_code, currency, reference,
                 "Select Invoice Lines sin invoices (FOUND=0)", due,
-                invoice_reference=invoice_reference)
+                invoice_reference=inv_reference)
             return "failed"
     except Exception as e:
         log.error("  Cheque %s/%s FAILED: %s", supplier_code, currency, e)
         if tracker:
             tracker.mark_cheque_failed(supplier_code, currency, reference, str(e), due,
-                                       invoice_reference=invoice_reference)
+                                       invoice_reference=inv_reference)
         return "failed"
     return "failed"
 
@@ -311,7 +313,7 @@ def _cargar_chunk_factura(
         fallo (str específico para las failed, o None si no hubo fallo).
     """
     indices = [r["row_index"] for r in chunk_records]
-    ref = f"INV{chunk_records[0]['row_index']}{supplier_code}"
+    ref = invoice_reference(filename, chunk_records[0]['row_index'], supplier_code)
 
     try:
         result = backend.create_invoice_chunk(supplier_code, currency, chunk_records, ref)
@@ -730,7 +732,7 @@ def process_supplier_group(
                         for remaining in chunks[ci - 1:]:
                             budget_deferred_idx.extend(r["row_index"] for r in remaining["records"])
                         break
-                    chunk_ref = f"INV{chunk['records'][0]['row_index']}{supplier_code}"
+                    chunk_ref = invoice_reference(filename, chunk['records'][0]['row_index'], supplier_code)
                     chunk_indices = [r["row_index"] for r in chunk["records"]]
                     log.info("  [DEBUG] Chunk %d/%d ref=%s — existentes: %s",
                               ci, len(chunks), chunk_ref,
@@ -803,6 +805,7 @@ def process_supplier_group(
                                 row_index=min(ok_idx_currency),
                                 due=summary[currency]["date"], total=summary[currency]["total"],
                                 search_until_date=summary[currency].get("search_until"),
+                                filename=filename,
                             )
                 continue
 

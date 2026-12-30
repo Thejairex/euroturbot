@@ -12,6 +12,7 @@ from config.settings import (
     DB_USERNAME,
     DB_PASSWORD,
 )
+from core.references import invoice_reference
 
 
 class ProcessTracker:
@@ -802,7 +803,7 @@ class ProcessTracker:
                 records, VOUCHER_CHUNK_SIZE, VOUCHER_MAX_RANGE_WIDTH, VOUCHER_MAX_GAP)
             for chunk in chunks:
                 n_chunks += 1
-                ref = f"INV{chunk['records'][0]['row_index']}{supplier_code}"
+                ref = invoice_reference(filename, chunk['records'][0]['row_index'], supplier_code)
                 for rec in chunk["records"]:
                     updates.append((ref, filename, rec["row_index"]))
 
