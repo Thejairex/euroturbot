@@ -166,3 +166,17 @@ A pedido del usuario ("Probá primero las rutas de error (1038, Cheque mismatch,
 - Faltan las variables `CENTRALOG_*` en el `.env` del servidor.
 - El puerto 8500 queda abierto a la red interna y el monitor no tiene login (ver T020).
 - 2026-12-29: creados base y rol `euroturbot` en `global-postgres` del servidor (vacíos, conexión probada). Datos en `~/euroturbot-tracker.env`; no pasarlos al `.env` del bot hasta migrar el historial desde `13.140.221.8` (PostgreSQL no responde, SSH sí).
+
+## Reconstrucción del tracker (2026-12-29)
+
+- `reconstruir_tracker.py` desplegado en el servidor (commit `35044c5`). Excel en
+  `automatizacion/outputs/reconstruccion/excel/`.
+- Muestra: 4 de 10 proveedores, 0 diferencias en las 1.042 filas `ok` comparables. Faltan 6 de la
+  muestra y la corrida completa (1.365), cuando nadie más use `PPROVEEDORES`.
+- La base `euroturbot` sigue vacía y el bot no debe correr todavía. Ver `RECONSTRUCCION_TRACKER.md`.
+
+## Sesiones de TourplanNX agotadas (2026-12-29/30)
+
+Causa confirmada: en el servidor la cookie se llama `TPT_|TourplanNX` y `api_client/auth.py` buscaba
+`TPT_|tourplannx`, así que iniciaba sesión antes de cada consulta (12 logins el 2026-12-29).
+Corregido en `auth.py`; **falta desplegarlo**. Mientras tanto, no consultar la API desde el servidor.

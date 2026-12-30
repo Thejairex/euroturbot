@@ -75,3 +75,35 @@ en TourplanNX: la factura con la referencia vieja existe y contiene el booking. 
 costo 0 y filas en ARS cargadas en USD. Por eso hay una segunda pasada **por cantidad de facturas del
 booking** (marcada en la columna `motivo`). Puede dar `ok` de más si el booking tiene facturas de
 servicios que no están en los Excel. Falta volver a correr la muestra con esta regla.
+
+Repetida con la regla nueva (mismos 4 proveedores, sin conectarse): **0 distintas de 1.042**.
+Además dio `ok` a 228 filas que el reporte viejo tenía `skipped` (172 por cantidad, 56 exactas) y a 3
+`failed`. Sin revisar si están realmente cargadas. Si no lo están, el bot no las cargaría.
+
+### Revisión de los `skipped` que dan `ok`
+
+Se repitió sin conexión con **los tres Excel juntos**, que es como hay que correrlo siempre: con uno solo,
+las facturas de vouchers de otros archivos quedan "libres" y el cruce por cantidad da `ok` de más.
+
+- `skipped` que dan `ok`: 215 (más 1 `failed`). 46 coinciden en booking, moneda e importe; el resto
+  salió por cantidad (con costo 0 o importe distinto). Casi todas apuntan a facturas del bot (`INV...`).
+- El bot saltea una fila, entre otros casos, cuando el voucher no aparece en la lupa, lo que es compatible
+  con que ya esté facturado. No se pudo confirmar voucher por voucher (el endpoint dio HTTP 500).
+- De las 1.042 `ok` comparables, 6 pasan a `revisar` (menos facturas que vouchers del booking).
+- Pendiente: en Datos 5, 25.447 filas quedan `revisar`, casi todas por bookings con menos facturas que
+  vouchers (4 proveedores). Hay que decidir cómo resolverlas antes de cargar la base.
+
+### Las filas `revisar` de Datos 5
+
+82.409 filas leídas (un voucher por fila), 25.447 `revisar`: 20.009 de `1EURO1` y 5.389 de `1AGU02`.
+Ninguna columna del Excel separa las cargadas de las que no. `Voucher_Status = I` (34.367 filas, casi
+solo en Datos 5) **no alcanza**: 40% de esas filas no tiene ninguna factura de su booking, y 43% de las
+que están en blanco sí. Qué significa `I` hay que preguntarlo a quien genera el Excel.
+
+**Regla propuesta:** cargar `revisar` como `skipped` (el bot no las toca) con la lista aparte.
+Pasarlas a `pending` solo si se comprueba que la búsqueda de vouchers no devuelve los ya facturados.
+
+**Comprobación pendiente, también necesaria para las `pending`:** pedir `GetCreditorVoucherDetails`
+por un voucher ya facturado (1AGU02, 4445) y ver si aparece. El servidor tiene `EXECUTION_BACKEND=api`
+y ese camino manda `IncludeAll: true`; no se sabe si eso incluye los facturados. Si los incluye, el bot
+podría facturarlos dos veces.

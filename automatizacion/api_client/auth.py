@@ -58,7 +58,8 @@ class ApiSession:
 
     def _current_token(self) -> str | None:
         for cookie in self.http.cookie_jar:
-            if cookie.name == SESSION_COOKIE_NAME:
+            # El sufijo depende de la URL de TourplanNX (mayúsculas incluidas).
+            if cookie.name.lower().startswith("tpt_|"):
                 return cookie.value
         return None
 
@@ -111,6 +112,11 @@ class ApiSession:
         """Reusa la cookie persistida si todavía es válida; solo loguea de nuevo
         si no hay sesión o si está por expirar."""
         if not self.is_expired():
+            return
+        # Ya logueamos en este proceso pero no se puede leer el vencimiento: se
+        # sigue con esa sesión (un 401 reloguea). Si no, cada request ocuparía un
+        # cupo nuevo de los ~4 de la cuenta.
+        if self.login_id is not None and self.token_exp is None:
             return
         self.login()
 
